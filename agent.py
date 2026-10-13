@@ -1,4 +1,5 @@
 """Loop de agente: chama o modelo, executa as tools pedidas e repete até a resposta final."""
+import contextvars
 import datetime
 import functools
 import getpass
@@ -6,6 +7,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import urllib.parse
@@ -83,6 +85,8 @@ class ToolError(Exception):
 # Dados privados do harness (histórico de TODAS as sessões, perfis, prompt). As tools de arquivo nunca os alcançam,
 # mesmo quando a pasta da sessão os contém (ex.: abrir a própria pasta do harness como sessão). O server.py preenche.
 protected_paths = lambda: []
+# Endereço SOCKS do Tor para rodar run_command sob torsocks, ou None (comandos saem direto). O server.py preenche.
+torsocks_proxy = lambda: None
 
 
 def _safe_path(workspace: Path, rel: str) -> Path:
@@ -145,14 +149,33 @@ def run_tool(workspace: Path, name: str, args: dict, sudo_password=None) -> str:
         return f"Erro: {e}"
 
 
+TORSOCKS_MISSING = ("Erro: 'comandos via Tor' está ligado, mas o torsocks não está instalado; nada foi executado. "
+                    "Instale o torsocks ou desligue 'comandos via Tor'.")
+
+
 def _run_command(workspace: Path, command: str, sudo_password) -> str:
     env, pass_fds, timeout, r = None, (), 60, None
+    socks = torsocks_proxy()
+    if socks:
+        # falha fechada: sem torsocks, o comando não roda (sairia direto). Comandos sob sudo perdem o torsocks,
+        # porque o sudo limpa o LD_PRELOAD; programas estáticos (ex.: Go) também o ignoram.
+        exe = shutil.which("torsocks")
+        if not exe:
+            return TORSOCKS_MISSING
+        try:
+            host, port = web.parse_socks(socks)
+        except web.WebError as e:
+            return f"Erro: {e}"
+        user, password = web.socks_credentials()      # mesmo isolamento de circuito das buscas desta sessão
+        env = {**os.environ, "TORSOCKS_TOR_ADDRESS": host, "TORSOCKS_TOR_PORT": str(port),
+               "TORSOCKS_USERNAME": user, "TORSOCKS_PASSWORD": password}
+        command = f"{shlex.quote(exe)} sh -c {shlex.quote(command)}"
     if sudo_password is not None:
         # a senha vai por um pipe (fd herdado pelo shim bin/sudo), repetida para cada chamada de sudo
         r, w = os.pipe()
         os.write(w, (sudo_password + "\n").encode() * 20)
         os.close(w)
-        env = {**os.environ, "PATH": f"{SHIM_DIR}:{os.environ.get('PATH', '')}", "HARNESS_PW_FD": str(r)}
+        env = {**(env or os.environ), "PATH": f"{SHIM_DIR}:{os.environ.get('PATH', '')}", "HARNESS_PW_FD": str(r)}
         pass_fds, timeout = (r,), 300
     try:
         p = subprocess.run(command, shell=True, cwd=workspace, capture_output=True, text=True,
@@ -247,8 +270,10 @@ def broken_images(content: str, known=None, limit: int = 6):
             return url, str(e)
         return None
 
+    # threads do executor não herdam contextvars: cada tarefa roda numa cópia do contexto (chave de isolamento do Tor)
+    tasks = [(contextvars.copy_context(), url) for url in urls]
     with ThreadPoolExecutor(max_workers=len(urls)) as pool:
-        return [r for r in pool.map(check, urls) if r]
+        return [r for r in pool.map(lambda t: t[0].run(check, t[1]), tasks) if r]
 
 
 # Imagens escritas como tag (<show_image url=".." />, <img src="..">, <image>{json}</image>, dentro ou não de <center>)

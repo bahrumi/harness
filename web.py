@@ -1,15 +1,24 @@
-"""Tools de internet: busca e leitura de páginas (só stdlib).
+"""Tools de internet: busca e leitura de páginas (só stdlib). É o ÚNICO ponto de saída do agente para a internet.
 
-fetch() recusa endereços internos (localhost, redes privadas, link-local) para o modelo não
-conseguir alcançar serviços da sua máquina/rede, e confere cada redirecionamento.
+Modo Tor (o padrão no servidor): toda conexão abre um túnel SOCKS5 no Tor local. O nome do site vai dentro do pedido
+SOCKS (o Tor resolve), então nada é resolvido no DNS do provedor. Com o Tor inacessível, nada sai (falha fechada).
+
+check_url() recusa endereços internos (localhost, redes privadas, link-local) para o modelo não conseguir alcançar
+serviços da sua máquina/rede, e é chamada também em cada redirecionamento.
 """
 import collections
+import contextlib
+import contextvars
+import hashlib
 import html as htmllib
+import http.client
 import ipaddress
 import json
 import os
 import re
+import secrets
 import socket
+import ssl
 import struct
 import urllib.error
 import urllib.parse
@@ -17,18 +26,211 @@ import urllib.request
 from html.parser import HTMLParser
 from typing import NamedTuple
 
-UA = "Mozilla/5.0 (X11; Linux x86_64) harness-agent"
-WIKI_UA = "harness-agent/1.0 (https://github.com/neverevis/harness; hobby project)"  # a Wikimedia exige UA descritivo
+# User-Agent comum e genérico (o do Tor Browser / Firefox ESR), igual em todas as requisições e nos dois modos:
+# nada que identifique o usuário, a máquina ou o projeto.
+UA = "Mozilla/5.0 (Windows NT 10.0; rv:128.0) Gecko/20100101 Firefox/128.0"
 MAX_BYTES = 1_000_000
 TIMEOUT = 15
+TOR_TIMEOUT = 45          # circuitos do Tor são mais lentos
 SEARXNG_URL = os.environ.get("SEARXNG_URL", "").rstrip("/")
+TOR_SOCKS = os.environ.get("TOR_SOCKS", "127.0.0.1:9050")
+TOR_CHECK_URL = "https://check.torproject.org/api/ip"
+
+# Ganchos (no estilo de agent.protected_paths): o server.py os troca por funções que leem a configuração na hora.
+# Sozinho (sem o servidor), o módulo fala direto com a internet.
+tor_enabled = lambda: False
+tor_socks = lambda: TOR_SOCKS
 
 
 class WebError(Exception):
     pass
 
 
+# ---- isolamento de circuito: o Tor usa circuitos diferentes para credenciais SOCKS diferentes (IsolateSOCKSAuth).
+# A chave vale para o contexto atual (o servidor define uma por sessão); threads novas precisam de copy_context().
+_isolation = contextvars.ContextVar("tor_isolation", default=None)
+_PROCESS_KEY = "processo:" + secrets.token_hex(8)
+_SECRET = secrets.token_bytes(16)     # as credenciais mudam a cada execução e não carregam o id da sessão
+
+
+def isolation_key() -> str:
+    return _isolation.get() or _PROCESS_KEY
+
+
+@contextlib.contextmanager
+def isolation(key: str):
+    token = _isolation.set(key)
+    try:
+        yield
+    finally:
+        _isolation.reset(token)
+
+
+def socks_credentials(key: str = None):
+    """(usuário, senha) SOCKS da chave de isolamento (a atual, se não for dada)."""
+    digest = hashlib.sha256(_SECRET + (key or isolation_key()).encode()).hexdigest()
+    return digest[:32], digest[32:]
+
+
+def parse_socks(addr: str):
+    """'host:porta' -> (host, porta)."""
+    host, sep, port = str(addr or "").strip().rpartition(":")
+    host = host.strip("[]")
+    if not sep or not host or not port.isdigit() or not 0 < int(port) < 65536:
+        raise WebError(f"endereço SOCKS do Tor inválido: {addr!r} (use host:porta, ex.: 127.0.0.1:9050)")
+    return host, int(port)
+
+
+def tor_unavailable(addr: str) -> WebError:
+    return WebError(f"O Tor não está acessível em {addr}: nada foi buscado (para não sair sem proteção). "
+                    "Inicie o serviço tor ou desligue o modo Tor.")
+
+
+def tor_reachable(timeout: float = 1.0) -> bool:
+    """Só um teste LOCAL: a porta SOCKS aceita conexão TCP? Não fala com a rede do Tor."""
+    try:
+        with socket.create_connection(parse_socks(tor_socks()), timeout=timeout):
+            return True
+    except (OSError, WebError):
+        return False
+
+
+SOCKS_ERRORS = {
+    1: "falha geral do Tor",
+    2: "conexão não permitida pela política do Tor",
+    3: "rede inacessível",
+    4: "host inacessível (o Tor não conseguiu resolver ou alcançar o site)",
+    5: "conexão recusada pela saída do Tor",
+    6: "tempo esgotado no circuito do Tor",
+    7: "comando não suportado pelo Tor",
+    8: "tipo de endereço não suportado pelo Tor",
+}
+
+
+def _recv_exact(sock, n: int) -> bytes:
+    data = b""
+    while len(data) < n:
+        chunk = sock.recv(n - len(data))
+        if not chunk:
+            raise ConnectionError("o servidor SOCKS fechou a conexão")
+        data += chunk
+    return data
+
+
+def _socks_connect(host: str, port: int, timeout) -> socket.socket:
+    """Abre um túnel SOCKS5 até host:porta. O nome vai como domínio (ATYP 3): quem resolve é o Tor, nunca o DNS local."""
+    addr = tor_socks()
+    proxy = parse_socks(addr)
+    user, password = (x.encode() for x in socks_credentials())
+    try:
+        sock = socket.create_connection(proxy, timeout=timeout)
+    except OSError:
+        raise tor_unavailable(addr) from None
+    try:
+        try:
+            sock.sendall(b"\x05\x01\x02")                      # só usuário/senha: é o que isola o circuito
+            ver, method = _recv_exact(sock, 2)
+            if ver != 5 or method != 2:
+                raise ConnectionError("o servidor SOCKS não aceitou autenticação por usuário/senha")
+            sock.sendall(b"\x01" + bytes([len(user)]) + user + bytes([len(password)]) + password)
+            if _recv_exact(sock, 2)[1] != 0:
+                raise ConnectionError("o servidor SOCKS recusou as credenciais")
+        except OSError as e:
+            raise WebError(f"{tor_unavailable(addr)} (handshake SOCKS falhou: {e})") from None
+        try:
+            ip = ipaddress.ip_address(host)
+            target = (b"\x01" if ip.version == 4 else b"\x04") + ip.packed
+        except ValueError:
+            try:
+                name = host.encode("idna")
+            except UnicodeError:
+                name = b""
+            if not 0 < len(name) < 256:
+                raise WebError(f"nome de host inválido: {host}") from None
+            target = b"\x03" + bytes([len(name)]) + name
+        sock.sendall(b"\x05\x01\x00" + target + struct.pack(">H", port))
+        ver, rep, _, atyp = _recv_exact(sock, 4)
+        if ver != 5:
+            raise WebError(f"{tor_unavailable(addr)} (resposta SOCKS inválida)")
+        if rep != 0:
+            raise WebError(f"o Tor não conseguiu acessar {host}: {SOCKS_ERRORS.get(rep, f'erro SOCKS {rep}')}")
+        _recv_exact(sock, {1: 4, 4: 16}.get(atyp) or _recv_exact(sock, 1)[0])
+        _recv_exact(sock, 2)
+        return sock
+    except BaseException:
+        sock.close()
+        raise
+
+
+def _tls_context():
+    return ssl.create_default_context()      # verificação de certificado e de nome mantidas
+
+
+class _SocksHTTPConnection(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = _socks_connect(self.host, self.port, self.timeout)
+
+
+class _SocksHTTPSConnection(http.client.HTTPSConnection):
+    def connect(self):
+        sock = _socks_connect(self.host, self.port, self.timeout)
+        try:
+            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+        except BaseException:
+            sock.close()
+            raise
+
+
+class _SocksHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_SocksHTTPConnection, req)
+
+
+class _SocksHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_SocksHTTPSConnection, req, context=_tls_context())
+
+
+TOR_BLOCKED_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".home.arpa")
+
+
+def _check_host_tor(host: str) -> None:
+    """Checagem de rede interna SEM DNS (no modo Tor resolver aqui vazaria o site para o provedor)."""
+    host = host.lower().rstrip(".")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        ip = getattr(ip, "ipv4_mapped", None) or ip
+        if not ip.is_global:
+            raise WebError("endereço interno/privado bloqueado")
+        return
+    if host.endswith(".onion"):
+        raise WebError("sites .onion não são acessados: o Tor aqui serve só para esconder a saída")
+    if host == "localhost" or host.endswith(TOR_BLOCKED_SUFFIXES):
+        raise WebError("endereço interno/privado bloqueado")
+    if "." not in host:
+        raise WebError(f"nome sem domínio bloqueado ({host}): pode ser um endereço da rede local")
+    if all(re.fullmatch(r"0x[0-9a-f]*|[0-9]+", label) for label in host.split(".")):
+        raise WebError("endereço IP em formato não padrão bloqueado")
+    try:
+        if not 0 < len(host.encode("idna")) < 256:
+            raise UnicodeError
+    except UnicodeError:
+        raise WebError(f"nome de host inválido: {host}") from None
+
+
+def _check_url_tor(url: str) -> None:
+    p = urllib.parse.urlparse(url)
+    if p.scheme not in ("http", "https") or not p.hostname:
+        raise WebError("URL inválida (use http ou https)")
+    _check_host_tor(p.hostname)
+
+
 def check_url(url: str) -> None:
+    if tor_enabled():
+        return _check_url_tor(url)
     p = urllib.parse.urlparse(url)
     if p.scheme not in ("http", "https") or not p.hostname:
         raise WebError("URL inválida (use http ou https)")
@@ -44,34 +246,59 @@ def check_url(url: str) -> None:
 
 
 class _Redirect(urllib.request.HTTPRedirectHandler):
+    tor = False
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        check_url(newurl)
+        (_check_url_tor if self.tor else check_url)(newurl)      # cada redirecionamento passa pela trava
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+class _TorRedirect(_Redirect):
+    tor = True
+
+
+# Direto: como antes (respeita proxies das variáveis de ambiente). Tor: ProxyHandler({}) ignora esses proxies e
+# cada conexão vai pelo túnel SOCKS. Sem cabeçalhos padrão do urllib (nada de "Python-urllib/x.y").
 _opener = urllib.request.build_opener(_Redirect)
+_tor_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _SocksHTTPHandler, _SocksHTTPSHandler,
+                                          _TorRedirect)
+_opener.addheaders = _tor_opener.addheaders = []
 
 
-def _request(url: str, accept: str, data: dict = None, limit: int = MAX_BYTES, ua: str = UA):
-    check_url(url)
-    req = urllib.request.Request(url, headers={"User-Agent": ua, "Accept": accept},
+def _request(url: str, accept: str, data: dict = None, limit: int = MAX_BYTES, force_tor: bool = False):
+    """Única saída para a internet. Cabeçalhos: só User-Agent genérico e Accept (sem Referer, Accept-Language
+    nem cookies). Com o Tor ligado (ou force_tor), nunca há conexão direta de reserva."""
+    tor = force_tor or tor_enabled()
+    (_check_url_tor if tor else check_url)(url)
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": accept},
                                  data=urllib.parse.urlencode(data).encode() if data else None)
     try:
-        with _opener.open(req, timeout=TIMEOUT) as r:
+        with (_tor_opener if tor else _opener).open(req, timeout=TOR_TIMEOUT if tor else TIMEOUT) as r:
             return r.headers.get_content_type(), r.headers.get_content_charset() or "utf-8", r.read(limit)
     except urllib.error.HTTPError as e:
         raise WebError(f"HTTP {e.code} em {url}") from None
     except (urllib.error.URLError, OSError) as e:
-        raise WebError(f"falha ao acessar {url}: {e}") from None
+        raise WebError(f"falha ao acessar {url}{' pelo Tor' if tor else ''}: {getattr(e, 'reason', e)}") from None
 
 
 def _get(url: str, accept: str = "text/html,text/plain,application/json;q=0.9,*/*;q=0.5", data: dict = None,
-         ua: str = UA):
-    ctype, charset, raw = _request(url, accept, data, ua=ua)
+         force_tor: bool = False):
+    ctype, charset, raw = _request(url, accept, data, force_tor=force_tor)
     try:
         return ctype, raw.decode(charset, errors="replace")
     except LookupError:
         return ctype, raw.decode("utf-8", errors="replace")
+
+
+def tor_check() -> dict:
+    """Confere, PELO Tor (mesmo com o modo desligado), se a saída é mesmo do Tor. Só quando o usuário pede."""
+    try:
+        with isolation("verificacao"):
+            _, body = _get(TOR_CHECK_URL, "application/json", force_tor=True)
+        data = json.loads(body)
+        return {"ok": True, "is_tor": data.get("IsTor") is True, "ip": str(data.get("IP") or "")}
+    except (WebError, ValueError, AttributeError) as e:
+        return {"ok": False, "is_tor": False, "error": str(e)}
 
 
 class _Text(HTMLParser):
@@ -205,8 +432,7 @@ def fetch_image(url: str) -> Image:
     if url in _image_cache:
         _image_cache.move_to_end(url)
         return _image_cache[url]
-    _, _, raw = _request(url, "image/png,image/jpeg,image/gif,image/webp,*/*;q=0.1", limit=MAX_IMAGE + 1,
-                         ua=WIKI_UA if "wikimedia.org" in url else UA)
+    _, _, raw = _request(url, "image/png,image/jpeg,image/gif,image/webp,*/*;q=0.1", limit=MAX_IMAGE + 1)
     if len(raw) > MAX_IMAGE:
         raise WebError(f"imagem grande demais (mais de {MAX_IMAGE // 1_000_000} MB)")
     info = image_info(raw)
@@ -222,7 +448,7 @@ def _commons_images(query: str, n: int) -> list:
     """Wikimedia Commons: só imagens de licença livre (ótimo para termos científicos e raros). Miniaturas rasterizadas."""
     params = {"action": "query", "generator": "search", "gsrnamespace": 6, "gsrsearch": query,
               "gsrlimit": 12, "prop": "imageinfo", "iiprop": "url|size|mime", "iiurlwidth": 800, "format": "json"}
-    _, body = _get(f"https://commons.wikimedia.org/w/api.php?{urllib.parse.urlencode(params)}", "application/json", ua=WIKI_UA)
+    _, body = _get(f"https://commons.wikimedia.org/w/api.php?{urllib.parse.urlencode(params)}", "application/json")
     pages = sorted(json.loads(body).get("query", {}).get("pages", {}).values(), key=lambda p: p.get("index", 0))
     out = []
     for pg in pages:
@@ -319,6 +545,12 @@ def parse_ddg(html: str) -> list:
 
 def search(query: str, n: int = 5) -> str:
     if SEARXNG_URL:
+        if tor_enabled():
+            try:
+                _check_url_tor(SEARXNG_URL)
+            except WebError as e:     # uma instância local buscaria nos sites direto, sem o Tor
+                raise WebError(f"a SEARXNG_URL não pode ser usada com o Tor ligado ({e}): use uma instância pública "
+                               "(ela é acessada pelo Tor) ou desligue o modo Tor") from None
         _, body = _get(f"{SEARXNG_URL}/search?{urllib.parse.urlencode({'q': query, 'format': 'json'})}",
                        "application/json")
         results = [{"title": r.get("title", ""), "url": r.get("url", ""), "snippet": r.get("content", "")}
@@ -327,8 +559,9 @@ def search(query: str, n: int = 5) -> str:
         _, body = _get("https://html.duckduckgo.com/html/", data={"q": query})  # POST: o GET cai no anti-bot
         results = parse_ddg(body)
     if not results:
-        raise WebError("nenhum resultado (o DuckDuckGo pode ter bloqueado a consulta; "
-                       "defina SEARXNG_URL para usar uma instância SearXNG)")
+        raise WebError("nenhum resultado (o DuckDuckGo pode ter bloqueado a consulta"
+                       + (", o que é mais comum pelo Tor" if tor_enabled() else "")
+                       + "; defina SEARXNG_URL para usar uma instância SearXNG)")
     return "\n\n".join(f"{i}. {r['title']}\n{r['url']}\n{r['snippet']}".strip()
                        for i, r in enumerate(results[:n], 1))
 

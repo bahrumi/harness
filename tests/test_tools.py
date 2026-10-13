@@ -9,6 +9,20 @@ from unittest import mock
 import agent
 import web
 
+_hooks = {}
+
+
+def setUpModule():
+    """Estes testes são do modo direto e sem torsocks, qualquer que seja o settings.json da máquina (o import do
+    server liga os ganchos à configuração real)."""
+    _hooks.update(tor=web.tor_enabled, cmd=agent.torsocks_proxy)
+    web.tor_enabled = lambda: False
+    agent.torsocks_proxy = lambda: None
+
+
+def tearDownModule():
+    web.tor_enabled, agent.torsocks_proxy = _hooks["tor"], _hooks["cmd"]
+
 DDG_SAMPLE = """
 <div class="result"><h2><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa&rut=x">Exemplo <b>A</b></a></h2>
 <a class="result__snippet" href="x">Um trecho <b>com</b> negrito</a></div>

@@ -1,6 +1,8 @@
 """Infraestrutura dos testes e2e: Ollama falso programável, server.Handler numa thread e Chromium via Playwright."""
 import json
 import os
+import socket
+import struct
 import tempfile
 import threading
 import unittest
@@ -10,6 +12,7 @@ from pathlib import Path
 import profiles
 import server
 import sessions
+import settings
 import systemprompt
 
 try:
@@ -91,14 +94,16 @@ class FakeOllama:
 
 
 # atributos do módulo `server` lidos no import e trocados durante o teste
-_PATCHED = ("OLLAMA_URL", "WORKSPACE", "PROFILES", "SESSIONS", "SYSTEM_PROMPT", "AUTO_APPROVE", "HOST", "WEB")
+_PATCHED = ("OLLAMA_URL", "WORKSPACE", "PROFILES", "SESSIONS", "SYSTEM_PROMPT", "AUTO_APPROVE", "HOST", "WEB", "SETTINGS")
 
 
 class HarnessServer:
-    """server.Handler numa porta livre, ligado ao Ollama falso, com pastas temporárias."""
+    """server.Handler numa porta livre, ligado ao Ollama falso, com pastas temporárias. Começa com o Tor DESLIGADO
+    (settings.json temporário), para os testes não dependerem de um Tor de verdade; `socks` aponta o modo Tor
+    para um SOCKS5 falso (padrão: uma porta fechada)."""
 
-    def __init__(self, ollama_url, auto_approve=False):
-        self.ollama_url, self.auto_approve = ollama_url, auto_approve
+    def __init__(self, ollama_url, auto_approve=False, socks=None):
+        self.ollama_url, self.auto_approve, self.socks = ollama_url, auto_approve, socks
 
     def start(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -114,6 +119,7 @@ class HarnessServer:
         server.AUTO_APPROVE = self.auto_approve
         server.HOST = "127.0.0.1"
         server.WEB = False
+        server.SETTINGS = settings.Settings(root / "settings.json", default_tor=False, socks=self.socks or f"127.0.0.1:{closed_port()}")
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
         self.httpd.daemon_threads = True
         self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
@@ -128,6 +134,109 @@ class HarnessServer:
         for k, v in self._saved.items():
             setattr(server, k, v)
         self.tmp.cleanup()
+
+
+def closed_port() -> int:
+    """Uma porta local onde (quase certamente) ninguém escuta."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _recv(conn, n):
+    data = b""
+    while len(data) < n:
+        chunk = conn.recv(n - len(data))
+        if not chunk:
+            raise ConnectionError("fechou")
+        data += chunk
+    return data
+
+
+class FakeSocks:
+    """Servidor SOCKS5 falso: registra o handshake de cada conexão em `log` (methods, user, password, atyp, host,
+    port) e encaminha qualquer CONNECT para `target` (host, porta) local, ignorando o host pedido.
+    `reply` != 0 responde esse código de erro SOCKS ao CONNECT."""
+
+    def __init__(self, target=None, reply=0):
+        self.target, self.reply, self.log = target, reply, []
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(16)
+        self.addr = f"127.0.0.1:{self.sock.getsockname()[1]}"
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+
+    def start(self):
+        self.thread.start()
+        return self
+
+    def stop(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+    def _serve(self):
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+
+    def _handle(self, conn):
+        entry = {}
+        try:
+            ver, n = _recv(conn, 2)
+            entry["methods"] = list(_recv(conn, n))
+            self.log.append(entry)                      # só handshakes (um teste de porta TCP não entra)
+            if 2 in entry["methods"]:
+                conn.sendall(b"\x05\x02")
+                _recv(conn, 1)
+                entry["user"] = _recv(conn, _recv(conn, 1)[0]).decode()
+                entry["password"] = _recv(conn, _recv(conn, 1)[0]).decode()
+                conn.sendall(b"\x01\x00")
+            elif 0 in entry["methods"]:
+                conn.sendall(b"\x05\x00")
+            else:
+                conn.sendall(b"\x05\xff")
+                return conn.close()
+            _, cmd, _, atyp = _recv(conn, 4)
+            entry["atyp"] = atyp
+            if atyp == 3:
+                entry["host"] = _recv(conn, _recv(conn, 1)[0]).decode()
+            else:
+                entry["host"] = socket.inet_ntop(socket.AF_INET if atyp == 1 else socket.AF_INET6, _recv(conn, 4 if atyp == 1 else 16))
+            entry["port"] = struct.unpack(">H", _recv(conn, 2))[0]
+            if self.reply or not self.target:
+                conn.sendall(bytes([5, self.reply or 1, 0, 1]) + b"\x00" * 6)
+                return conn.close()
+            up = socket.create_connection(self.target)
+            conn.sendall(b"\x05\x00\x00\x01" + b"\x00" * 6)
+        except (OSError, ValueError):
+            return conn.close()
+
+        def pipe(a, b):
+            try:
+                while True:
+                    data = a.recv(65536)
+                    if not data:
+                        break
+                    b.sendall(data)
+            except OSError:
+                pass
+            for s in (a, b):
+                try:
+                    s.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+        back = threading.Thread(target=pipe, args=(up, conn), daemon=True)
+        back.start()
+        pipe(conn, up)
+        back.join(5)
+        conn.close()
+        up.close()
 
 
 def launch_browser(pw):
@@ -150,10 +259,10 @@ class E2ETestCase(unittest.TestCase):
             except Exception:
                 pass
 
-    def start(self, script, auto_approve=False):
+    def start(self, script, auto_approve=False, socks=None):
         self.ollama = FakeOllama(script).start()
         self._closers.append(self.ollama.stop)
-        self.srv = HarnessServer(self.ollama.url, auto_approve).start()
+        self.srv = HarnessServer(self.ollama.url, auto_approve, socks).start()
         self._closers.append(self.srv.stop)
         pw = sync_playwright().start()
         self._closers.append(pw.stop)

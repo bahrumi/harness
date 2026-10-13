@@ -8,7 +8,7 @@ Status: ✅ feito · 🔄 em andamento · ⏳ pendente
 |---|---|---|
 | E1 | Autoria das ações + infraestrutura de testes e2e | ✅ |
 | E2 | Sessões no servidor (histórico e pasta por sessão) | ✅ |
-| T | Internet via Tor + auditoria de privacidade | ⏳ |
+| T | Internet via Tor + auditoria de privacidade | ✅ |
 | E3 | Sessões na interface (barra lateral) | ⏳ |
 | E4 | AGENTS.md (memória do projeto, por pasta) | ⏳ |
 | E5 | Ferramentas de código (`edit_file`, `search`, leitura por linhas) | ⏳ |
@@ -121,6 +121,16 @@ Status: ✅ feito · 🔄 em andamento · ⏳ pendente
 - **Comandos pelo Tor (opcional, desligado por padrão):** rodar o `run_command` com `torsocks` quando o Tor estiver ligado e a opção estiver ativa.
 
 **Pronto quando:** testes com um servidor SOCKS5 falso local, mostrando que nenhum `getaddrinfo` acontece no modo Tor, que o nome do host vai no SOCKS, que o modo falha fechado, que as credenciais de isolamento mudam por sessão e que os IPs privados e `.onion` são recusados. Também e2e do indicador, e README atualizado.
+
+**Como ficou (decisões além do texto acima):**
+- `web.py`: subclasses de `HTTPConnection`/`HTTPSConnection` cujo `connect()` abre o túnel SOCKS5 (só o método usuário/senha; endereço tipo domínio, ou o IP literal público como IPv4/IPv6), com handlers próprios num opener separado (`ProxyHandler({})` + `_TorRedirect`). Os ganchos `web.tor_enabled`/`web.tor_socks` e `agent.torsocks_proxy` são definidos pelo `server.py`; sozinho, o `web` fica no modo direto.
+- Chaves de isolamento: `sessao:<id>`, `chat-sem-estado` (o `/api/chat`), `imagens` (o proxy), `verificacao` (o `/api/tor/check`) e uma por processo como padrão. A credencial SOCKS é um hash da chave com um segredo aleatório do processo (o id da sessão não vai nem para o Tor local).
+- O `settings.json` entrou no `agent.protected_paths`: o modelo não pode desligar o Tor escrevendo nele. O endereço SOCKS vem só de `TOR_SOCKS` (não é gravado no arquivo). O arquivo é lido a cada uso (dá para editar à mão); valor inválido no arquivo vale o padrão.
+- `GET /api/tor/check` também devolve `ip` (a saída do Tor) e vai sempre pelo Tor, mesmo com o modo desligado.
+- Com o Tor ligado, uma `SEARXNG_URL` local é recusada (ela buscaria nos sites sem o Tor).
+- Recusa também IPs em formato não padrão (`2130706433`, `0x7f.1`).
+- Auditoria: as chamadas ao Ollama passaram a ignorar proxies das variáveis de ambiente (um `http_proxy` sem `no_proxy` receberia as conversas); os openers do `web.py` não mandam mais o `Python-urllib` padrão.
+- `run_command` com torsocks: `torsocks sh -c <comando>`, com `TORSOCKS_TOR_ADDRESS/PORT` e `TORSOCKS_USERNAME/PASSWORD` da sessão; o shim do sudo continua funcionando, mas o sudo real limpa o `LD_PRELOAD` (comandos com sudo saem direto).
 
 ## E3. Sessões na interface
 

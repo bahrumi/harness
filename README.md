@@ -73,6 +73,54 @@ As tools de arquivo ficam restritas ao workspace (`./workspace`; numa sessão, �
 
 `web_search` e `fetch_url` usam só a stdlib. `fetch_url` recusa localhost, redes privadas e link-local (inclusive em redirecionamentos), para o modelo não alcançar serviços da sua máquina ou rede. O texto que volta vem marcado como conteúdo não confiável, mas uma página maliciosa ainda pode tentar induzir o modelo: fique de olho nos blocos de tool. A URL em si pode carregar dados (`?x=...`), então use `WEB=0` para desligar as duas tools se isso for um risco para você. A busca do DuckDuckGo é um scraping e às vezes cai no anti-bot; nesse caso o erro sugere `SEARXNG_URL`.
 
+Por padrão, tudo isso sai **pelo Tor** (veja [Tor](#tor)). No modo Tor a checagem de rede interna é feita **sem DNS** (resolver o nome aqui vazaria o site para o DNS do provedor): recusa IPs literais que não sejam públicos (v4, v6 e v4 mapeado em v6), `localhost` e `*.localhost`, os sufixos `.local`, `.internal`, `.lan`, `.home.arpa`, nomes sem ponto (`intranet`) e IPs em formato não padrão (`2130706433`, `0x7f.1`). Sites `.onion` são recusados: o Tor serve só para esconder a saída. No modo direto, o nome é resolvido e todos os endereços são conferidos, como antes.
+
+## Privacidade
+
+O projeto existe para rodar localmente sem expor você. Estas são **todas** as saídas de rede do sistema:
+
+| saída | para onde | passa pelo Tor? |
+|---|---|---|
+| Modelo (`/api/chat`, `/api/tags` do Ollama) | `OLLAMA_URL` (padrão `http://localhost:11434`, na sua máquina) | não precisa: é local. O servidor ignora proxies das variáveis de ambiente nessa chamada, para a conversa nunca ir para um `http_proxy` |
+| `web_search` | DuckDuckGo HTML (`html.duckduckgo.com`), ou a sua `SEARXNG_URL` | **sim** (com o modo Tor ligado) |
+| `fetch_url` | a página pedida (e os redirecionamentos) | **sim** |
+| `search_images` | Bing Imagens (`www.bing.com`) e Wikimedia Commons (`commons.wikimedia.org`) | **sim** |
+| `show_image`, conferência das imagens da resposta e o proxy `/api/image` | o site de cada imagem | **sim** (o proxy segue a mesma configuração, porque ela vive no servidor) |
+| Botão "Verificar conexão" (`/api/tor/check`) | `https://check.torproject.org/api/ip` | **sempre** pelo Tor, só quando você clica |
+| `run_command` | o que o comando acessar (`pip`, `curl`, `git`, `pacman`…) | **não**, a menos que você ligue "Comandos via Tor" (torsocks). Mesmo assim, comandos com `sudo` saem direto (o sudo limpa o `LD_PRELOAD` do torsocks), e programas estáticos (ex.: binários em Go) ignoram o torsocks |
+| Links que você clica nas respostas | o site, aberto pelo seu navegador | **não**: abrem fora do Tor (com `rel="noopener noreferrer"`) |
+
+- Todo acesso do agente à internet passa por um único ponto, o `web.py`. O **navegador nunca acessa a internet direto**: a página só fala com o servidor local, sem CDN, fontes ou scripts externos, e as imagens vêm pelo proxy `/api/image`.
+- **Cabeçalhos genéricos:** todas as requisições, nos dois modos, mandam só um `User-Agent` comum (o do Tor Browser / Firefox ESR: `Mozilla/5.0 (Windows NT 10.0; rv:128.0) Gecko/20100101 Firefox/128.0`) e `Accept`. Nada de `Referer`, `Accept-Language`, cookies ou o `Python-urllib`, e nada que identifique você, a máquina ou o projeto.
+- Não há telemetria nem verificação automática de nada na inicialização.
+- O que o Tor **não** esconde: o buscador e os sites ainda veem o texto da busca e as páginas pedidas (só não sabem de quem). O conteúdo das perguntas que o modelo transforma em busca sai da máquina; use `WEB=0` se isso for um problema.
+- No modo direto (Tor desligado), o `web.py` respeita os proxies das variáveis de ambiente (`https_proxy`…), como qualquer programa; no modo Tor, eles são ignorados.
+
+## Tor
+
+O modo Tor vem **ligado por padrão** (`TOR=0` muda o padrão para desligado; o que você escolher na interface fica em `settings.json`, fora do git). Ele usa o daemon do Tor da sua máquina como proxy SOCKS5 (`TOR_SOCKS`, padrão `127.0.0.1:9050`). Não é preciso o Tor Browser.
+
+Instalação no Arch Linux:
+
+```bash
+sudo pacman -S tor                 # o daemon (porta SOCKS 9050)
+sudo pacman -S torsocks            # opcional: só para "Comandos do agente via Tor"
+sudo systemctl enable --now tor
+```
+
+Para verificar: o botão **🧅 Tor** no cabeçalho mostra o estado (ligado, desligado, ou ligado mas inacessível: a porta SOCKS não responde) e abre um diálogo com as opções e o botão **Verificar conexão**, que pede `https://check.torproject.org/api/ip` pelo Tor e diz se a saída é mesmo do Tor. No terminal: `curl --socks5-hostname 127.0.0.1:9050 https://check.torproject.org/api/ip`.
+
+Como funciona:
+- **Cliente SOCKS5 na stdlib**, dentro do `web.py`: cada conexão (HTTP ou HTTPS) abre um túnel no Tor pedindo o **nome** do site (endereço do tipo domínio), e quem resolve é o Tor. Nenhum DNS local acontece no modo Tor. O HTTPS é feito por cima do túnel, com verificação de certificado e de nome. Os redirecionamentos continuam conferidos. Os timeouts sobem para 45 s.
+- **Falha fechada:** com o Tor ligado e inacessível, busca, leitura de páginas, imagens e o proxy de imagens falham com "O Tor não está acessível em 127.0.0.1:9050: nada foi buscado…". Nunca há uma conexão direta de reserva. O mesmo vale para "Comandos via Tor": sem o `torsocks` instalado, o comando não roda.
+- **Isolamento de circuito:** o Tor separa circuitos por usuário e senha SOCKS. Cada sessão usa uma credencial própria (derivada do id da sessão e de um segredo que muda a cada execução do servidor), então as buscas de sessões diferentes saem por circuitos diferentes e não dá para ligá-las pela saída. O `/api/chat` sem estado (a interface atual) tem a sua, o proxy de imagens outra, e a verificação outra. Os comandos sob torsocks usam a credencial da sessão.
+- **Limites:** é mais lento; alguns sites bloqueiam saídas do Tor ou pedem captcha (o Bing Imagens provavelmente mais que os outros; o DuckDuckGo às vezes); sites `.onion` não são acessados. Uma `SEARXNG_URL` local (`localhost`, rede interna) é recusada com o Tor ligado, porque ela buscaria nos sites direto: use uma instância pública (acessada pelo Tor) ou desligue o modo Tor.
+
+API (todas com a trava de origem):
+- `GET /api/settings` → `{"tor", "tor_commands", "socks", "tor_reachable"}`. `tor_reachable` é só um teste **local** de conexão TCP à porta SOCKS (sem rede).
+- `PUT /api/settings` com `{tor?, tor_commands?}` (booleanos; outro valor ou campo → 400). A escrita é atômica, e o `settings.json` fica fora do alcance das tools de arquivo (o modelo não consegue desligar o Tor).
+- `GET /api/tor/check` → `{"ok", "is_tor", "ip"?, "error"?}`, sempre pelo Tor.
+
 ## Contexto: o que o modelo vê a cada mensagem
 
 O navegador guarda o histórico completo e o reenvia a cada mensagem, mas **o que chega ao modelo é uma cópia trabalhada** (`context.py`), porque uma lista plana com todos os turnos, comandos e saídas faz um modelo de 8B tratar tudo como pendente, perder o fio do que já executou e, com a janela de 8k cheia, ser cortado pelo Ollama sem aviso:
@@ -208,7 +256,7 @@ O `history` do `POST /api/sessions` serve só para importar a conversa antiga do
 
 ## Configuração (variáveis de ambiente)
 
-`OLLAMA_URL` (`http://localhost:11434`), `MODEL` (`qwen3:8b`), `NUM_CTX` (`8192`), `THINK` (`1`; `0` desliga o raciocínio), `WORKSPACE` (`./workspace`; também é onde nascem as pastas novas de sessão), `PROFILES_DIR` (`./profiles`), `SESSIONS_DIR` (`./sessions`), `AUTO_APPROVE` (`0`), `VALIDATOR_MODEL` (= `MODEL`), `WEB` (`1`), `SEARXNG_URL`, `HOST`, `PORT`.
+`OLLAMA_URL` (`http://localhost:11434`), `MODEL` (`qwen3:8b`), `NUM_CTX` (`8192`), `THINK` (`1`; `0` desliga o raciocínio), `WORKSPACE` (`./workspace`; também é onde nascem as pastas novas de sessão), `PROFILES_DIR` (`./profiles`), `SESSIONS_DIR` (`./sessions`), `AUTO_APPROVE` (`0`), `VALIDATOR_MODEL` (= `MODEL`), `WEB` (`1`), `SEARXNG_URL`, `TOR` (`1`; `0` deixa o modo Tor desligado por padrão), `TOR_SOCKS` (`127.0.0.1:9050`), `SETTINGS_FILE` (`./settings.json`), `HOST`, `PORT`.
 
 `NUM_CTX` importa: o padrão do Ollama é 4096 tokens, pouco para loops de agente. Em 8 GB de VRAM, 12288 com o Qwen3 8B Q4 já joga parte do modelo na CPU (confira a coluna `PROCESSOR` do `ollama ps`, o ideal é `100% GPU`), por isso o padrão é 8192. Com `OLLAMA_FLASH_ATTENTION=1` e `OLLAMA_KV_CACHE_TYPE=q8_0` no serviço do Ollama dá para subir o contexto.
 
@@ -220,3 +268,5 @@ node --test tests/markdown.test.mjs      # renderizador de Markdown
 ```
 
 Os testes e2e (`tests/e2e/`) sobem o servidor com um Ollama falso programável (`tests/e2e/fixture.py`) e dirigem a interface num Chromium real. Entram no `unittest discover` acima, mas precisam de `pip install playwright` e de um Chromium (`playwright install chromium`, ou um já instalado: o fixture usa `/opt/pw-browsers/chromium` quando existir). Sem o pacote `playwright`, são pulados.
+
+O modo Tor é testado sem Tor de verdade (`tests/test_tor.py` e `tests/e2e/test_tor_ui.py`): um servidor SOCKS5 falso local registra o handshake e encaminha tudo para um site de teste, e os testes falham se houver DNS local para o site ou qualquer conexão fora do SOCKS. O fixture dos e2e começa com o Tor desligado (`settings.json` temporário).

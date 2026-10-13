@@ -11,6 +11,7 @@ from pathlib import Path
 
 import profiles
 import server
+import settings
 import systemprompt
 from agent import DEFAULT_SYSTEM_PROMPT
 
@@ -142,7 +143,7 @@ class OllamaThinkParamTests(unittest.TestCase):
         def fake_urlopen(req, timeout=None):
             captured["body"] = json.loads(req.data)
             return Resp()
-        with mock.patch.object(server.urllib.request, "urlopen", fake_urlopen):
+        with mock.patch.object(server, "ollama_open", fake_urlopen):
             list(server.ollama_stream("m", think)([{"role": "user", "content": "x"}], []))
         return captured["body"]["think"]
 
@@ -162,6 +163,8 @@ class ServerTests(unittest.TestCase):
         threading.Thread(target=cls.fake.serve_forever, daemon=True).start()
         cls.old_sp = server.SYSTEM_PROMPT
         server.SYSTEM_PROMPT = systemprompt.SystemPrompt(Path(cls.tmp.name) / "sp.md")
+        cls.old_settings = server.SETTINGS                                      # sem Tor e sem depender do settings.json real
+        server.SETTINGS = settings.Settings(Path(cls.tmp.name) / "settings.json", default_tor=False)
         cls.old_url = server.OLLAMA_URL
         server.OLLAMA_URL = f"http://127.0.0.1:{cls.fake.server_address[1]}"
         cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
@@ -173,6 +176,7 @@ class ServerTests(unittest.TestCase):
         cls.httpd.shutdown()
         cls.fake.shutdown()
         server.OLLAMA_URL = cls.old_url
+        server.SETTINGS = cls.old_settings
         server.SYSTEM_PROMPT = cls.old_sp
         server.PROFILES = cls.old
         cls.tmp.cleanup()

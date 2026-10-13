@@ -13,6 +13,9 @@ Sem dependências externas. Configuração por variáveis de ambiente:
   PROFILES_DIR  pasta dos perfis       (padrão: ./profiles)
   SESSIONS_DIR  pasta das sessões (histórico e pasta de cada conversa) (padrão: ./sessions)
   SYSTEM_PROMPT_FILE  prompt de sistema personalizado (padrão: ./system_prompt.md; sem o arquivo vale o padrão do projeto)
+  SETTINGS_FILE configurações (Tor) gravadas pela interface (padrão: ./settings.json)
+  TOR           0 deixa o modo Tor desligado por padrão (padrão: 1, ligado; o settings.json vence)
+  TOR_SOCKS     porta SOCKS do Tor     (padrão: 127.0.0.1:9050)
   HOST / PORT   onde servir            (padrão: 127.0.0.1:8000)
 """
 import json
@@ -35,6 +38,7 @@ from reviewer import review_text
 from systemprompt import SystemPrompt, SystemPromptError
 from profiles import KEEP, Profiles, ProfileError
 from sessions import SessionBusy, SessionError, SessionNotFound, Sessions
+from settings import Settings, SettingsError
 from validator import validate_command
 
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434").rstrip("/")
@@ -51,13 +55,26 @@ PORT = int(os.environ.get("PORT", "8000"))
 INDEX = Path(__file__).parent / "static" / "index.html"
 PROFILES = Profiles(os.environ.get("PROFILES_DIR") or Path(__file__).parent / "profiles")
 SESSIONS = Sessions(os.environ.get("SESSIONS_DIR") or Path(__file__).parent / "sessions", WORKSPACE)
-# as tools de arquivo nunca alcançam os dados privados do harness (lido na hora: os testes trocam esses objetos)
-agent_module.protected_paths = lambda: [PROFILES.root, SESSIONS.root, SYSTEM_PROMPT.path]
 SYSTEM_PROMPT = SystemPrompt(os.environ.get("SYSTEM_PROMPT_FILE") or Path(__file__).parent / "system_prompt.md")
+SETTINGS = Settings(os.environ.get("SETTINGS_FILE") or Path(__file__).parent / "settings.json",
+                    default_tor=os.environ.get("TOR", "1") != "0", socks=os.environ.get("TOR_SOCKS", "127.0.0.1:9050"))
+# Ganchos lidos na hora (os testes trocam esses objetos):
+# as tools de arquivo nunca alcançam os dados privados do harness (nem o settings.json, que desligaria o Tor)
+agent_module.protected_paths = lambda: [PROFILES.root, SESSIONS.root, SYSTEM_PROMPT.path, SETTINGS.path]
+# o web.py (único ponto de saída) e o run_command seguem o modo Tor escolhido no servidor
+web.tor_enabled = lambda: SETTINGS.tor
+web.tor_socks = lambda: SETTINGS.socks
+agent_module.torsocks_proxy = lambda: SETTINGS.socks if SETTINGS.tor and SETTINGS.tor_commands else None
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 APPROVAL_TIMEOUT = 300
 
 pending = {}  # id -> {"event": Event, "allow": bool}
+# O Ollama é local: sem proxies das variáveis de ambiente (um http_proxy sem no_proxy mandaria as conversas para ele).
+_ollama_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def ollama_open(req, timeout):
+    return _ollama_opener.open(req, timeout=timeout)
 
 
 def ollama_stream(model, think=None):
@@ -68,7 +85,7 @@ def ollama_stream(model, think=None):
         req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=600) as resp:
+            with ollama_open(req, timeout=600) as resp:
                 for line in resp:
                     if line.strip():
                         chunk = json.loads(line)
@@ -99,7 +116,7 @@ def validator_chat(messages, schema, model=None):
             "think": False, "options": {"num_ctx": NUM_CTX, "temperature": 0}}
     req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=120) as resp:
+    with ollama_open(req, timeout=120) as resp:
         return json.load(resp)["message"]["content"]
 
 
@@ -204,6 +221,10 @@ class Handler(BaseHTTPRequestHandler):
             self._models()
         elif self.path == "/api/system-prompt":
             self._send(200, self._system_prompt_json())
+        elif self.path == "/api/settings":
+            self._send(200, self._settings_json())
+        elif self.path == "/api/tor/check":
+            self._send(200, json.dumps(web.tor_check()).encode())
         elif self.path == "/api/config":
             self._send(200, json.dumps({"model": MODEL, "workspace": str(WORKSPACE), "workspace_root": str(SESSIONS.workspace_root),
                                         "profiles_dir": str(PROFILES.root)}).encode())
@@ -213,6 +234,15 @@ class Handler(BaseHTTPRequestHandler):
     def do_PUT(self):
         if not self._allowed():
             return
+        if self.path == "/api/settings":
+            data = self._json_object()
+            if data is None:
+                return
+            try:
+                SETTINGS.update(data)
+            except SettingsError as e:
+                return self._send(400, json.dumps({"error": str(e)}).encode())
+            return self._send(200, self._settings_json())
         if self.path == "/api/system-prompt":
             try:
                 SYSTEM_PROMPT.save(self._json_body().get("prompt"), DEFAULT_SYSTEM_PROMPT)
@@ -271,6 +301,9 @@ class Handler(BaseHTTPRequestHandler):
         except ProfileError as e:
             self._send(400, json.dumps({"error": str(e)}).encode())
 
+    def _settings_json(self):
+        return json.dumps({**SETTINGS.get(), "socks": SETTINGS.socks, "tor_reachable": web.tor_reachable()}).encode()
+
     def _system_prompt_json(self):
         custom = SYSTEM_PROMPT.custom()
         return json.dumps({"prompt": custom if custom is not None else DEFAULT_SYSTEM_PROMPT, "default": DEFAULT_SYSTEM_PROMPT,
@@ -279,7 +312,7 @@ class Handler(BaseHTTPRequestHandler):
     def _models(self):
         """Modelos instalados no Ollama (para escolher o modelo de um perfil)."""
         try:
-            with urllib.request.urlopen(f"{OLLAMA_URL}/api/tags", timeout=10) as resp:
+            with ollama_open(f"{OLLAMA_URL}/api/tags", timeout=10) as resp:
                 names = sorted(m["name"] for m in json.load(resp).get("models", []))
             self._send(200, json.dumps({"models": names, "default": MODEL}).encode())
         except (OSError, ValueError, KeyError) as e:
@@ -291,7 +324,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, "tools de internet desligadas (WEB=0)".encode(), "text/plain; charset=utf-8")
         url = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("u", [""])[0]
         try:
-            img = web.fetch_image(url)
+            with web.isolation("imagens"):
+                img = web.fetch_image(url)
         except web.WebError as e:
             return self._send(502, str(e).encode(), "text/plain; charset=utf-8")
         self._send(200, img.data, img.ctype, [("Cache-Control", "max-age=3600"), ("X-Content-Type-Options", "nosniff"),
@@ -340,13 +374,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._session_error(e)
         failed = True
         try:
-            failed = self._stream_turn(data, list(turn.history), turn.folder, record=turn.record)
+            with web.isolation(f"sessao:{sid}"):          # circuito do Tor próprio desta sessão
+                failed = self._stream_turn(data, list(turn.history), turn.folder, record=turn.record)
         finally:
             turn.finish(failed)                         # também quando o cliente desconectou: grava só o que estava completo
 
     def _chat(self, data):
         """POST /api/chat sem estado: o navegador manda o histórico inteiro e as tools usam o WORKSPACE."""
-        self._stream_turn(data, data["messages"], WORKSPACE)
+        with web.isolation("chat-sem-estado"):
+            self._stream_turn(data, data["messages"], WORKSPACE)
 
     def _stream_turn(self, data, history, workspace, record=None) -> bool:
         """Roda um pedido e escreve o stream SSE. `record(mensagem)` é chamado com cada mensagem completa ANTES de
@@ -432,4 +468,5 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     print(f"Agente em http://{HOST}:{PORT}  ->  {OLLAMA_URL}  (modelo {MODEL}, ctx {NUM_CTX})")
     print(f"Sessões: {SESSIONS.root}  |  Workspace: {WORKSPACE}  |  confirmação de comandos: {'desligada' if AUTO_APPROVE else 'ligada'}")
+    print(f"Internet do agente: {'pelo Tor em ' + SETTINGS.socks if SETTINGS.tor else 'direta (modo Tor desligado)'}")
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

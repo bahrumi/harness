@@ -131,6 +131,10 @@
   .ctx { width:100%; font-size:12px; color:var(--muted); min-height:1.2em; }
   .ctx.warn { color:#c98a1b; } .ctx.full { color:#c0475a; font-weight:600; }
   #send { background:var(--accent); border-color:var(--accent); color:#fff; padding:10px 16px; }
+  #torBtn.on { border-color:#3fb27f; } #torBtn.off { color:var(--muted); } #torBtn.down { border-color:#c0475a; color:#e46d80; }
+  label.check { display:flex; align-items:center; gap:8px; margin:8px 0; cursor:pointer; }
+  #torMsg { min-height:1.2em; }
+  #torMsg.ok { color:#3fb27f; } #torMsg.bad { color:#e46d80; }
 </style>
 </head>
 <body>
@@ -147,6 +151,7 @@
   </select>
   <label class="bypass" title="As pesquisas (busca, leitura de páginas, imagens) ficam ocultas e só aparece uma linha de status enquanto o modelo trabalha. Marque para ver os blocos."><input type="checkbox" id="showResearch"> Mostrar pesquisas</label>
   <label class="bypass" title="Uma segunda chamada ao modelo, sem o contexto da conversa, procura erros claros de português (conjugação, concordância, palavras inexistentes, caracteres chineses) e corrige só esses trechos. Mostra o que mudou."><input type="checkbox" id="review"> Revisar português</label>
+  <button id="torBtn" class="off" title="Pesquisas do agente pelo Tor: o provedor não vê o que é pesquisado e os sites não veem quem pesquisa">🧅 Tor</button>
   <button id="clear" title="Apaga a conversa e o contexto">Nova conversa</button>
 </header>
 <div id="log"><div class="wrap" id="msgs"></div></div>
@@ -169,6 +174,21 @@
     <span class="spacer"></span>
     <button id="sysCancel" type="button">Cancelar</button>
     <button id="sysSave" type="button" class="primary">Salvar</button>
+  </div>
+</dialog>
+
+<dialog id="torDlg">
+  <h2>🧅 Tor</h2>
+  <p>Com o Tor ligado, as pesquisas, a leitura de páginas e as imagens do agente saem pelo Tor (<span class="path" id="torSocks"></span>): o provedor de internet não vê o que é pesquisado, e os sites não veem quem pesquisa. Cada sessão usa um circuito próprio. Se o Tor não estiver rodando, <b>nada é buscado</b>: o agente nunca sai direto sem avisar.</p>
+  <p>O que o Tor <b>não</b> esconde: o buscador e os sites ainda veem o texto da busca e as páginas pedidas (só não sabem de quem). Os links em que você clica abrem no seu navegador, fora do Tor. Os comandos do agente (<code>pip</code>, <code>curl</code>…) saem direto, a menos que você ligue o torsocks abaixo; mesmo com ele, comandos com <code>sudo</code> (como o <code>pacman</code>) saem direto.</p>
+  <label class="check"><input type="checkbox" id="torOn"> Pesquisas do agente via Tor</label>
+  <label class="check" title="Roda os comandos do agente sob o torsocks (precisa do pacote torsocks). Comandos com sudo e programas estáticos ficam fora."><input type="checkbox" id="torCmds"> Comandos do agente via Tor (torsocks)</label>
+  <p id="torState"></p>
+  <p id="torMsg"></p>
+  <div class="row">
+    <button id="torCheck" type="button" title="Pede, pelo Tor, https://check.torproject.org/api/ip e mostra se a saída é mesmo do Tor">Verificar conexão</button>
+    <span class="spacer"></span>
+    <button id="torClose" type="button">Fechar</button>
   </div>
 </dialog>
 
@@ -524,6 +544,45 @@ $("sysSave").addEventListener("click", async () => {
   } catch (e) { $("sysMsg").textContent = e.message; }
 });
 api("GET", "/api/system-prompt").then(j => markSys(j.custom)).catch(() => {});
+
+// ---- Tor: a configuração vive no servidor (o proxy de imagens também a segue)
+function showTor(j) {
+  const b = $("torBtn"), state = !j ? "off" : !j.tor ? "off" : j.tor_reachable ? "on" : "down";
+  b.className = state;
+  b.dataset.state = state;
+  b.textContent = { on: "🧅 Tor: ligado", off: "🧅 Tor: desligado", down: "🧅 Tor: inacessível" }[state];
+  if (!j) return;
+  $("torOn").checked = j.tor; $("torCmds").checked = j.tor_commands; $("torCmds").disabled = !j.tor;
+  $("torSocks").textContent = j.socks;
+  $("torState").textContent = !j.tor ? "Desligado: as pesquisas saem direto pela sua conexão."
+    : j.tor_reachable ? `Ligado: o Tor responde em ${j.socks}.`
+    : `Ligado, mas o Tor não está acessível em ${j.socks}: as pesquisas vão falhar até você iniciar o serviço tor (sudo systemctl start tor).`;
+}
+async function loadTor() {
+  try { showTor(await api("GET", "/api/settings")); } catch { showTor(null); }
+}
+async function saveTor(change) {
+  $("torMsg").textContent = ""; $("torMsg").className = "";
+  try { showTor(await api("PUT", "/api/settings", change)); }
+  catch (e) { $("torMsg").textContent = e.message; $("torMsg").className = "bad"; await loadTor(); }
+}
+$("torBtn").addEventListener("click", async () => { $("torMsg").textContent = ""; $("torMsg").className = ""; await loadTor(); $("torDlg").showModal(); });
+$("torOn").addEventListener("change", e => saveTor({ tor: e.target.checked }));
+$("torCmds").addEventListener("change", e => saveTor({ tor_commands: e.target.checked }));
+$("torClose").addEventListener("click", () => $("torDlg").close());
+$("torCheck").addEventListener("click", async () => {
+  const msg = $("torMsg"), btn = $("torCheck");
+  msg.className = ""; msg.textContent = "Verificando pelo Tor…"; btn.disabled = true;
+  try {
+    const j = await api("GET", "/api/tor/check");
+    if (j.ok && j.is_tor) { msg.className = "ok"; msg.textContent = `✓ Conectado pelo Tor${j.ip ? ` (saída: ${j.ip})` : ""}.`; }
+    else if (j.ok) { msg.className = "bad"; msg.textContent = "✗ A resposta chegou, mas não pela rede do Tor."; }
+    else { msg.className = "bad"; msg.textContent = "✗ " + (j.error || "falhou"); }
+  } catch (e) { msg.className = "bad"; msg.textContent = "✗ " + e.message; }
+  btn.disabled = false;
+  loadTor();
+});
+loadTor();
 
 // Migração única: a foto antiga ficava no localStorage; vira o perfil "Assistente". O editor do prompt inteiro foi removido.
 (async function init() {

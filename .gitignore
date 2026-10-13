@@ -3,5 +3,6 @@
 __pycache__/
 profiles/
 sessions/
+settings.json
 system_prompt.md
 workspace/
