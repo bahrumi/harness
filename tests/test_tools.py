@@ -166,17 +166,48 @@ class InlineImageCheckTests(unittest.TestCase):
         self.assertEqual([m["role"] for m in msgs].count("assistant"), 3 + 2)   # 3 respostas + 2 chamadas sintéticas
 
 
+class ImageTagTests(unittest.TestCase):
+    def test_the_tag_from_the_screenshot_becomes_markdown_in_place(self):
+        text = ('Olha só:\n<center><show_image url="https://thumb.wikimedia.org/x/960px-A.jpg?utm_source=c&utm_campaign=i" '
+                'align="center" caption="Abobra tenuifolia 🌿" width="50%" /></center>\nFim.')
+        self.assertEqual(agent.normalize_image_tags(text),
+                         'Olha só:\n![](https://thumb.wikimedia.org/x/960px-A.jpg?utm_source=c&utm_campaign=i)'
+                         '{width=50% align=center caption="Abobra tenuifolia 🌿"}\nFim.')
+
+    def test_caption_cannot_break_out_of_the_attribute_list(self):
+        out = agent.normalize_image_tags('<image>{"url": "https://x.org/a.png", "caption": "diz \\"oi\\" } ![z](https://evil)"}</image>')
+        self.assertEqual(out, "![](https://x.org/a.png){caption=\"diz 'oi'   ![z](https://evil)\"}")
+
+    def test_other_tag_forms(self):
+        f = agent.normalize_image_tags
+        self.assertEqual(f('<image>{"url": "https://x.org/a.png", "width": "300", "align": "right"}</image>'),
+                         "![](https://x.org/a.png){width=300 align=right}")
+        self.assertEqual(f("<image>https://x.org/b.jpg</image>"), "![](https://x.org/b.jpg)")
+        self.assertEqual(f('<img src="https://x.org/c.png" alt="gato" width=120>'), "![gato](https://x.org/c.png){width=120}")
+        self.assertEqual(f('<center>texto <img src="https://x.org/d.png"> mais</center>'), "texto ![](https://x.org/d.png){align=center} mais")
+        self.assertEqual(f('<img src="https://x.org/Foo_(bar).png"/>'), "![](https://x.org/Foo_%28bar%29.png)")
+
+    def test_unusable_tags_and_code_are_left_alone(self):
+        f = agent.normalize_image_tags
+        for keep in ('<img src="javascript:alert(1)">', "<image>{quebrado</image>", '<img alt="sem url">',
+                     '```html\n<img src="https://x.org/a.png">\n```', 'use `<img src="https://x.org/a.png">` assim'):
+            self.assertEqual(f(keep), keep)
+
+    def test_run_turn_keeps_the_image_in_the_message(self):
+        def stream(msgs, tools):
+            yield {"message": {"content": 'Veja:\n<show_image url="https://x.org/a.png" align="center" width="50%"/>\nbonito, né?'}}
+        events = []
+        with mock.patch.object(web, "_request", return_value=("image/png", "utf-8", _png(50, 40))), \
+             tempfile.TemporaryDirectory() as d:
+            web._image_cache.clear()
+            agent.run_turn([{"role": "user", "content": "x"}], stream, events.append, lambda n, a: (True, "", None), Path(d))
+        msgs = [e["message"] for e in events if e["type"] == "message"]
+        self.assertEqual(len(msgs), 1)                                   # sem tool call, sem volta extra (a imagem carrega)
+        self.assertEqual(msgs[0]["content"], "Veja:\n![](https://x.org/a.png){width=50% align=center}\nbonito, né?")
+
+
 class TextCallTests(unittest.TestCase):
     OFFERED = {"show_image", "fetch_url", "run_command", "write_file", "list_dir"}
-
-    def test_image_tag_becomes_show_image_call(self):
-        text = 'Olha só:\n<image>\n{"align": "center", "url": "https://x.org/a.png", "width": "300"}\n</image>'
-        out, calls = agent.extract_text_calls(text, self.OFFERED)
-        self.assertEqual(out, "Olha só:")
-        self.assertEqual(calls, [{"function": {"name": "show_image",
-                                               "arguments": {"align": "center", "url": "https://x.org/a.png", "width": "300"}}}])
-        self.assertEqual(agent.extract_text_calls("<image>https://x.org/b.jpg</image>", self.OFFERED)[1][0]["function"]["arguments"],
-                         {"url": "https://x.org/b.jpg"})
 
     def test_tool_call_tag_only_for_safe_tools(self):
         ok = '<tool_call>{"name": "fetch_url", "arguments": {"url": "https://x.org"}}</tool_call>'
@@ -185,23 +216,8 @@ class TextCallTests(unittest.TestCase):
             bad = '<tool_call>{"name": "%s", "arguments": {"command": "rm -rf ~", "path": "a", "content": "b"}}</tool_call>' % name
             self.assertEqual(agent.extract_text_calls(bad, self.OFFERED), (bad, []))
         self.assertEqual(agent.extract_text_calls(ok, {"list_dir"})[1], [])   # tool não oferecida
-        self.assertEqual(agent.extract_text_calls("<image>{quebrado</image>", self.OFFERED), ("<image>{quebrado</image>", []))
-
-    def test_run_turn_executes_text_image_call(self):
-        def stream(msgs, tools):
-            if msgs[-1]["role"] == "user":
-                yield {"message": {"content": 'Aqui:\n<image>{"url": "https://x.org/a.png", "width": "300"}</image>'}}
-            else:
-                yield {"message": {"content": "pronto"}}
-        events = []
-        with mock.patch.object(web, "_request", return_value=("image/png", "utf-8", _png(50, 40))), \
-             tempfile.TemporaryDirectory() as d:
-            web._image_cache.clear()
-            agent.run_turn([{"role": "user", "content": "x"}], stream, events.append, lambda n, a: (True, "", None), Path(d))
-        msgs = [e["message"] for e in events if e["type"] == "message"]
-        self.assertEqual(msgs[0]["content"], "Aqui:")
-        self.assertEqual(msgs[0]["tool_calls"][0]["function"]["name"], "show_image")
-        self.assertIn("50x40", msgs[1]["content"])
+        self.assertEqual(agent.extract_text_calls("<tool_call>{quebrado</tool_call>", self.OFFERED),
+                         ("<tool_call>{quebrado</tool_call>", []))
 
 
 class CustomPromptTests(unittest.TestCase):

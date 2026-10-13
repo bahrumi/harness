@@ -60,7 +60,9 @@ Imagens:
 - O navegador **nunca acessa a internet direto**: as imagens passam pelo servidor (`/api/image`), que usa as mesmas proteções do `fetch_url` (nada de rede interna), confere o conteúdo pelo cabeçalho do arquivo (não pelo `Content-Type`) e recusa SVG.
 - Onde o modelo acha imagens: `search_images` (Wikimedia Commons), a lista de imagens que o `fetch_url` devolve para cada página, ou URLs que você der.
 - `WEB=0` desliga as tools de imagem e o proxy.
-- Se o modelo escrever a chamada como texto (`<image>{...}</image>` ou `<tool_call>{...}</tool_call>`) em vez de usar o mecanismo de tool call, o harness reconhece e executa, mas só para tools de leitura e exibição (web, imagens, `list_dir`, `read_file`). `run_command` e `write_file` nunca são disparados a partir de texto.
+- Modelos pequenos às vezes improvisam o formato. O harness é tolerante:
+  - Imagens escritas como tag (`<show_image url=".." align=".." />`, `<img src="..">`, `<image>{json}</image>`, com ou sem `<center>`) viram a sintaxe Markdown **no mesmo lugar do texto**. Trechos de código ficam intactos, e a legenda é saneada.
+  - `<tool_call>{...}</tool_call>` escrito como texto vira uma chamada de verdade, mas só para tools de leitura e exibição (web, imagens, `list_dir`, `read_file`). `run_command` e `write_file` nunca são disparados a partir de texto.
 
 ## sudo
 
