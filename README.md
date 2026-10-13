@@ -65,6 +65,7 @@ profiles/Luna/model.txt         (opcional) modelo do Ollama que este perfil usa;
 | `fetch_url` | baixa uma página http(s) e devolve o texto | não |
 | `search_images` | busca imagens na web aberta e no Wikimedia Commons | não |
 | `show_image` | mostra uma imagem na conversa (largura, altura, alinhamento, legenda à escolha do modelo) | não |
+| `project_notes` | anota um item curto no `AGENTS.md` da pasta (veja a seção AGENTS.md) | não |
 | `run_command` | roda um comando de shell (timeout 60s; 300s com sudo) | **sim**, botão Permitir/Negar na UI |
 
 As tools de arquivo ficam restritas ao workspace (`./workspace`; numa sessão, à pasta da sessão). **`run_command` não é um sandbox:** o comando roda com as suas permissões e só começa no workspace. Por isso a confirmação vem ligada; só use `AUTO_APPROVE=1` dentro de um container/VM.
@@ -227,6 +228,17 @@ Como no Claude Code, a interface trabalha com **sessões**: cada uma é uma conv
 - **Migração:** quem usava a versão anterior tinha a conversa no `localStorage` (`harness-agent-history`). Se ela existir e o servidor ainda não tiver nenhuma sessão, a interface cria a sessão **"Conversa importada"** com essa conversa (pasta nova), abre e apaga a chave do navegador.
 - O `POST /api/chat` sem estado continua no servidor (os testes usam), mas a interface não o usa mais.
 
+## AGENTS.md
+
+Como o CLAUDE.md/AGENTS.md de outros agentes: um arquivo `AGENTS.md` na **raiz da pasta da sessão** onde o próprio agente anota o contexto geral do projeto (como compilar, rodar e testar, estrutura, decisões e convenções, preferências do usuário para aquele projeto, pendências).
+
+- **Vale por pasta:** o arquivo fica na pasta de trabalho, então todas as sessões que usam a mesma pasta compartilham as anotações; uma sessão com outra pasta não as vê.
+- **Entra no prompt de toda mensagem:** o arquivo é lido a cada mensagem e vai para o prompt de sistema na seção "AGENTS.md do projeto (suas anotações sobre esta pasta; podem estar desatualizadas)", depois do ambiente e antes da personalidade do perfil, tanto com o prompt padrão quanto com um personalizado. Limite de **6000 caracteres**: acima disso entra o começo, com uma nota dizendo que o resto está no arquivo (o modelo pode usar `read_file`). Arquivo ilegível ou binário é ignorado em silêncio; pasta que não existe não é lida.
+- **Quando o agente escreve:** o prompt padrão manda ler a seção que importa antes de começar e usar a tool `project_notes {section, text}` ao descobrir algo duradouro. Ela não pede aprovação, escreve só nesse arquivo (o caminho é sempre `<pasta>/AGENTS.md`, com as mesmas travas das outras tools de arquivo) e acrescenta `- <texto>` ao fim da seção `## <section>` (sem diferenciar maiúsculas e acentos; cria a seção se faltar e não duplica um item igual). Na primeira escrita cria o arquivo com o modelo: Visão geral, Como rodar e testar, Estrutura, Decisões e convenções, Pendências. A nota já vale no passo seguinte do mesmo pedido. Para corrigir uma anotação errada o agente edita o arquivo.
+- **Limites:** item de até 300 caracteres, em uma linha (quebras viram espaço); arquivo de até 20 000 caracteres pela tool (acima disso ela recusa e pede para resumir); até 50 000 caracteres pelo editor.
+- **Na interface:** o botão **AGENTS.md** no cabeçalho da sessão (com um • quando o arquivo existe) abre um diálogo para ver e editar; salvar vazio apaga o arquivo. API: `GET /api/sessions/<id>/agents-md` devolve `{path, content, exists}` e `PUT` com `{content}` grava (404 sessão inexistente, 400 corpo inválido ou grande demais; passam pela trava de origem).
+- **Privacidade:** o arquivo fica na sua pasta e entra só no prompt enviado ao Ollama local. O prompt padrão proíbe anotar senhas, tokens, chaves, dados pessoais ou conteúdo sensível, mas é uma orientação ao modelo: confira o conteúdo e não ponha segredos nele. Se a pasta for um repositório, o arquivo pode acabar no git. Como o conteúdo vai para o prompt, trate-o como texto não confiável vindo de quem escreveu (inclusive de páginas lidas pelo agente).
+
 ## Sessões (API)
 
 As ferramentas de arquivo nunca alcançam os dados privados do harness (`sessions/`, `profiles/`, `system_prompt.md`), mesmo que a pasta da sessão os contenha, por exemplo ao abrir a própria pasta do harness como sessão. Se a conexão do navegador cair enquanto um comando espera aprovação (Parar, troca de sessão, aba fechada), o servidor nega a aprovação em segundos e libera a sessão.
@@ -279,7 +291,7 @@ O `history` do `POST /api/sessions` serve só para importar a conversa antiga do
 ## Testes
 
 ```bash
-python3 -m unittest discover -s tests   # backend (tools, agente, perfis, sessões, servidor)
+python3 -m unittest discover -s tests   # backend (tools, agente, perfis, sessões, servidor, AGENTS.md)
 node --test tests/markdown.test.mjs      # renderizador de Markdown
 ```
 

@@ -191,7 +191,7 @@
   <button id="menuBtn" type="button" title="Sessões" aria-label="Abrir a lista de sessões">☰</button>
   <span class="avatar" id="headerAvatar">IA</span>
   <div class="sess-head"><div id="sessTitle"></div><div id="sessFolder"></div></div>
-  <span id="sessExtra"></span><!-- ações da sessão ativa (a E4 põe aqui o botão AGENTS.md) -->
+  <span id="sessExtra"><button id="agentsBtn" type="button" hidden title="Memória do projeto: as anotações do agente sobre esta pasta, incluídas no contexto de toda mensagem">AGENTS.md</button></span><!-- ações da sessão ativa -->
   <span class="model" id="model"></span>
   <select id="profileSel" title="Perfil do modelo: define a foto e a personalidade"></select>
   <button id="profBtn" title="Criar e editar perfis (foto + personalidade + modelo)">Perfis…</button>
@@ -249,6 +249,18 @@
     <span class="spacer"></span>
     <button id="sysCancel" type="button">Cancelar</button>
     <button id="sysSave" type="button" class="primary">Salvar</button>
+  </div>
+</dialog>
+
+<dialog id="agentsDlg">
+  <h2>AGENTS.md (memória do projeto)</h2>
+  <p>É o arquivo onde o agente anota o que aprende sobre este projeto (como compilar, rodar e testar, a estrutura, decisões, pendências). Ele <b>lê e escreve</b> nesse arquivo, você também pode editá-lo aqui, e o conteúdo (até 6000 caracteres) entra no contexto de <b>toda mensagem</b>. Fica na pasta de trabalho, então vale para <b>todas as sessões que usam a mesma pasta</b>. Não ponha senhas, tokens, chaves nem dados pessoais nele. Arquivo: <span class="path" id="agentsPath"></span></p>
+  <textarea id="agentsText" spellcheck="false" maxlength="50000" placeholder="# AGENTS.md&#10;&#10;Anotações do agente sobre este projeto, incluídas no contexto de toda mensagem.&#10;&#10;## Visão geral&#10;&#10;## Como rodar e testar&#10;&#10;## Estrutura&#10;&#10;## Decisões e convenções&#10;&#10;## Pendências"></textarea>
+  <p id="agentsMsg"></p>
+  <div class="row">
+    <span class="spacer"></span>
+    <button id="agentsCancel" type="button">Cancelar</button>
+    <button id="agentsSave" type="button" class="primary">Salvar</button>
   </div>
 </dialog>
 
@@ -1062,6 +1074,7 @@ async function send(text) {
   setBusy(false);
   input.focus();
   await loadSessions();
+  if (turn.some(m => (m.tool_calls || []).some(c => c.function?.name === "project_notes"))) refreshAgents();   // o modelo mexeu no AGENTS.md
   if (myConv === convId) seenUpdated = (sessions.find(s => s.id === sid) || {}).updated || seenUpdated;
 }
 
@@ -1136,8 +1149,40 @@ function renderSessions() {
 }
 setInterval(renderSessions, 60000);                  // "há 5 min" envelhece
 
+// ---- AGENTS.md: memória do projeto, na pasta da sessão (vale para todas as sessões da mesma pasta)
+const markAgents = exists => { $("agentsBtn").textContent = exists ? "AGENTS.md •" : "AGENTS.md"; };
+async function refreshAgents() {                     // indicador do botão: o arquivo existe?
+  const sid = activeSid;
+  if (!sid) return;
+  markAgents(false);
+  try {
+    const j = await api("GET", `/api/sessions/${enc(sid)}/agents-md`);
+    if (sid === activeSid) markAgents(j.exists);
+  } catch {}
+}
+$("agentsBtn").addEventListener("click", async () => {
+  const sid = activeSid;
+  try {
+    const j = await api("GET", `/api/sessions/${enc(sid)}/agents-md`);
+    if (sid !== activeSid) return;
+    $("agentsText").value = j.content; $("agentsPath").textContent = j.path; $("agentsMsg").textContent = "";
+    markAgents(j.exists);
+    $("agentsDlg").showModal();
+  } catch (e) { alert(e.message); }
+});
+$("agentsCancel").addEventListener("click", () => $("agentsDlg").close());
+$("agentsSave").addEventListener("click", async () => {
+  try {
+    const j = await api("PUT", `/api/sessions/${enc(activeSid)}/agents-md`, { content: $("agentsText").value });   // vazio apaga o arquivo
+    markAgents(j.exists);
+    $("agentsDlg").close();
+    input.focus();
+  } catch (e) { $("agentsMsg").textContent = e.message; }
+});
+
 function paintHeader() {
   const m = activeMeta;
+  $("agentsBtn").hidden = !m;
   $("sessTitle").textContent = m ? titleOf(m) : "";
   $("sessTitle").title = m ? titleOf(m) : "";
   $("sessFolder").textContent = m ? m.folder : "";
@@ -1184,7 +1229,7 @@ async function selectSession(id, { reload = false } = {}) {
   }
   if (seq !== selSeq) return;
   activeMeta = j.meta; history = j.history || []; seenUpdated = j.meta.updated;
-  paintHeader(); redraw();
+  paintHeader(); redraw(); refreshAgents();
   const s = sessions.find(x => x.id === id);
   if (s) Object.assign(s, j.meta);
   renderSessions();

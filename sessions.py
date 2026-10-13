@@ -281,6 +281,11 @@ class Sessions:
             d = self._existing(sid)
             return {"meta": self._public(self._read_meta(d)), "history": self._read_history(d)}
 
+    def folder(self, sid) -> Path:
+        """Pasta de trabalho da sessão, revalidada (o meta.json pode ter sido editado à mão). Não cria a pasta."""
+        with self._io:
+            return self.check_folder(str(self._read_meta(self._existing(sid)).get("folder", "")))
+
     def rename(self, sid, title) -> dict:
         title = clean_title(title)
         with self._io:

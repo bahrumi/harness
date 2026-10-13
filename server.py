@@ -31,6 +31,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import agentsmd
 import web
 import agent as agent_module
 from agent import DEFAULT_SYSTEM_PROMPT, available_tools, run_turn, uses_sudo
@@ -196,7 +197,50 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return data
 
+    def _agents_md_path(self, sid):
+        """<pasta da sessão>/AGENTS.md, com as mesmas travas das tools de arquivo (confinamento e dados privados)."""
+        folder = SESSIONS.folder(sid)
+        try:
+            return agent_module._safe_path(folder, agentsmd.FILENAME)
+        except agent_module.ToolError as e:
+            raise SessionError(str(e)) from None
+
+    def _agents_md_get(self, sid):
+        path = self._agents_md_path(sid)
+        try:
+            content = agentsmd.read_text(path)
+        except agentsmd.NotesError as e:
+            raise SessionError(str(e)) from None
+        self._send(200, json.dumps({"path": str(path), "content": content or "", "exists": content is not None}).encode())
+
+    def _agents_md_put(self, sid):
+        path = self._agents_md_path(sid)             # 404 de sessão inexistente antes de olhar o corpo
+        data = self._json_object()
+        if data is None:
+            return
+        content = data.get("content")
+        if not isinstance(content, str):
+            return self._send(400, json.dumps({"error": "informe o conteúdo (texto)"}).encode())
+        if len(content) > agentsmd.MAX_EDIT_FILE:
+            return self._send(400, json.dumps({"error": f"conteúdo grande demais (máximo {agentsmd.MAX_EDIT_FILE} caracteres)"}).encode())
+        if "\x00" in content:
+            return self._send(400, json.dumps({"error": "o conteúdo não pode ter caracteres nulos"}).encode())
+        try:
+            if not content.strip():
+                path.unlink(missing_ok=True)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                agentsmd.write_atomic(path, content)
+        except OSError as e:
+            raise SessionError(f"não consegui gravar o AGENTS.md: {e}") from None
+        self._send(200, json.dumps({"path": str(path), "content": content if content.strip() else "", "exists": bool(content.strip())}).encode())
+
     def _session_get(self, sid, sub):
+        if sub == "agents-md" and sid:
+            try:
+                return self._agents_md_get(sid)
+            except SessionError as e:
+                return self._session_error(e)
         if sub:
             return self._send(404, b'{"error":"not found"}')
         try:
@@ -257,6 +301,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, json.dumps({"error": str(e)}).encode())
         session = self._session_path()
         if session:
+            if session[0] and session[1] == "agents-md":
+                try:
+                    return self._agents_md_put(session[0])
+                except SessionError as e:
+                    return self._session_error(e)
             if not session[0] or session[1]:
                 return self._send(404, b'{"error":"not found"}')
             data = self._json_object()

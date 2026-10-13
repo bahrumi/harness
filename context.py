@@ -26,7 +26,7 @@ def action_label(call: dict) -> str:
     a = fn.get("arguments") or {}
     if not isinstance(a, dict):
         a = {}
-    arg = str(a.get("command") or a.get("path") or a.get("query") or a.get("url") or "").replace("\n", " ")
+    arg = str(a.get("command") or a.get("path") or a.get("query") or a.get("url") or a.get("section") or "").replace("\n", " ")
     arg = arg[:70] + ("…" if len(arg) > 70 else "")
     return f"{fn.get('name', '?')} {arg}".strip()
 

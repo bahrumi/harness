@@ -10,7 +10,7 @@ Status: ✅ feito · 🔄 em andamento · ⏳ pendente
 | E2 | Sessões no servidor (histórico e pasta por sessão) | ✅ |
 | T | Internet via Tor + auditoria de privacidade | ✅ |
 | E3 | Sessões na interface (barra lateral) | ✅ |
-| E4 | AGENTS.md (memória do projeto, por pasta) | ⏳ |
+| E4 | AGENTS.md (memória do projeto, por pasta) | ✅ |
 | E5 | Ferramentas de código (`edit_file`, `search`, leitura por linhas) | ⏳ |
 | E6 | Qualidade do texto (amostragem, eco de marcas, repetição) | ⏳ |
 | E7 | Painel de configurações (cabeçalho limpo) | ⏳ |
@@ -168,6 +168,14 @@ Status: ✅ feito · 🔄 em andamento · ⏳ pendente
 - **Na interface**: botão **AGENTS.md** no cabeçalho da sessão, que abre um diálogo para ver e editar. API: `GET`/`PUT /api/sessions/<id>/agents-md`.
 
 **Pronto quando:** testes da tool (seções, criação, limite) e da injeção no prompt, e2e do editor, e README atualizado.
+
+**Como ficou (decisões além do texto acima):**
+- A lógica do arquivo vive em `agentsmd.py` (modelo, `add_note`, leitura, escrita atômica); `agent.py` só liga a tool e a injeção, sempre passando por `_safe_path` (inclui `protected_paths`). `server.py` usa o mesmo `_safe_path` na API.
+- `system_prompt()` lê o arquivo sozinho a cada chamada, e o `run_turn` recalcula o prompt-base depois de um `project_notes` bem-sucedido: a nota vale já no passo seguinte do mesmo pedido. A seção entra no fim do texto-base (depois do ambiente e das regras), antes da personalidade.
+- Limites: item 300 caracteres, seção 60, arquivo 20 000 pela tool, 50 000 pelo editor (PUT), leitura recusa arquivos acima de 1 MB. Conteúdo só com espaços no PUT apaga o arquivo. Arquivo binário/ilegível: ignorado no prompt, recusado pela tool e pelo GET (400).
+- `project_notes` não entra em `TEXT_CALL_TOOLS` (não dispara por tag de texto vinda de páginas). `action_label` usa `section` quando não há outro argumento.
+- `Sessions.folder(sid)` devolve a pasta revalidada sem criá-la. Id de sessão com formato inválido dá 400 (como nas demais rotas); formato válido e inexistente dá 404.
+- Risco conhecido: o conteúdo do AGENTS.md vai para o prompt e o modelo pode escrevê-lo sem aprovação; um texto malicioso lido da web poderia tentar plantar uma anotação. A tool só escreve itens curtos nesse arquivo, e o diálogo permite revisar.
 
 ## E5. Ferramentas de código
 
