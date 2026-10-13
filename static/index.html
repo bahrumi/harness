@@ -176,6 +176,7 @@ function askApproval(ev, block) {
   const label = document.createElement("span");
   label.textContent = ev.needs_password
     ? "Este comando usa sudo. Digite sua senha (vale só para esta execução; não é salva nem enviada ao modelo):"
+    : ev.verdict === "unsafe" ? "O validador recusou este comando. Executar mesmo assim?"
     : "Executar este comando?";
   let pw = null;
   if (ev.needs_password) {
@@ -199,13 +200,13 @@ function askApproval(ev, block) {
   };
   box.append(label);
   if (pw) box.append(pw);
-  box.append(mk(ev.needs_password ? "Executar com sudo" : "Permitir", true, "allow"), mk("Negar", false, "deny"));
+  box.append(mk(ev.needs_password ? "Executar com sudo" : ev.verdict === "unsafe" ? "Executar mesmo assim" : "Permitir", true, "allow"), mk("Negar", false, "deny"));
   block.append(box);
   if (pw) pw.focus();
   scrollDown();
 }
 
-const VERDICTS = { safe: "Seguro", unsafe: "Bloqueado", unsure: "Incerto" };
+const VERDICTS = { safe: "Seguro", unsafe: "Recusado", unsure: "Incerto" };
 function showValidation(ev, block) {
   const box = document.createElement("div");
   box.className = "validation " + ev.verdict;
@@ -213,7 +214,7 @@ function showValidation(ev, block) {
   badge.className = "badge";
   badge.textContent = "🛡 " + (VERDICTS[ev.verdict] || ev.verdict);
   const why = document.createElement("span");
-  why.textContent = ev.reason + (ev.verdict === "unsure" ? " — aguardando você." : "");
+  why.textContent = ev.reason + (ev.verdict === "safe" ? "" : " — aguardando você.");
   box.append(badge, why);
   block.open = true;
   block.append(box);

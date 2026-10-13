@@ -49,8 +49,8 @@ Marcando **Modo bypass** na UI, cada `run_command` passa antes por uma segunda c
 
 - Comandos com sudo não passam pelo validador (veja acima).
 - 🛡 **Seguro**: o comando roda sozinho.
-- 🛡 **Bloqueado**: não roda; o motivo volta ao agente, que pode tentar outra abordagem.
-- 🛡 **Incerto** (validador fora do ar ou resposta ilegível): cai para a confirmação manual.
+- 🛡 **Recusado**: o comando não roda sozinho; a UI mostra o motivo e pergunta se você quer executar mesmo assim. Se você negar, o agente recebe a recusa e o motivo e pode tentar outra abordagem.
+- 🛡 **Incerto** (validador fora do ar ou resposta ilegível): também pergunta a você.
 
 Por padrão usa o mesmo modelo (sem custo extra de VRAM); `VALIDATOR_MODEL` permite usar outro. O validador é uma heurística, **não uma barreira de segurança**: um 8B pode errar, e o texto do comando pode tentar enganá-lo (prompt injection). Combine com o Docker antes de confiar nele sem supervisão. O veredito só aparece ao vivo; ao recarregar a página ele não é restaurado.
 

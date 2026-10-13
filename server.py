@@ -127,20 +127,23 @@ class Handler(BaseHTTPRequestHandler):
             sudo = uses_sudo(name, args)  # sudo nunca é automático: sempre passa por você
             if AUTO_APPROVE and not sudo:
                 return True, "", None
+            verdict, reason = None, ""
             if data.get("bypass") and not sudo:
                 verdict, reason = validate_command(validator_chat, str(args.get("command", "")), str(WORKSPACE))
                 emit({"type": "validation", "verdict": verdict, "reason": reason})
                 if verdict == "safe":
                     return True, "", None
-                if verdict == "unsafe":
-                    return False, f"O validador de segurança bloqueou o comando: {reason}", None
-                # 'unsure': cai para a confirmação humana abaixo
+                # 'unsafe' ou 'unsure': quem decide é você, abaixo
             aid = uuid.uuid4().hex
             entry = pending[aid] = {"event": threading.Event(), "allow": False, "password": None}
             try:
-                emit({"type": "approval", "id": aid, "name": name, "arguments": args, "needs_password": sudo})
+                emit({"type": "approval", "id": aid, "name": name, "arguments": args, "needs_password": sudo,
+                      "verdict": verdict})
                 entry["event"].wait(APPROVAL_TIMEOUT)
-                return entry["allow"], "O usuário negou a execução.", entry["password"] if sudo else None
+                note = "O usuário negou a execução."
+                if verdict == "unsafe":
+                    note += f" O validador de segurança também recusou: {reason}"
+                return entry["allow"], note, entry["password"] if sudo else None
             finally:
                 pending.pop(aid, None)
 
