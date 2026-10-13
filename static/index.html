@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Harness Chat</title>
+<title>Harness Agent</title>
 <style>
   :root { --bg:#0f1115; --panel:#171a21; --border:#262b36; --text:#e6e8ee; --muted:#8b93a5; --accent:#6d8cff; --user:#232a3d; }
   @media (prefers-color-scheme: light) {
@@ -25,6 +25,13 @@
   .msg.error { background:transparent; border:1px solid #c0475a; color:#e46d80; align-self:flex-start; }
   details.think { color:var(--muted); font-size:13px; margin-bottom:6px; }
   details.think summary { cursor:pointer; }
+  details.tool { align-self:flex-start; max-width:92%; width:100%; border:1px solid var(--border); border-radius:10px; background:var(--panel); font-size:13px; }
+  details.tool > summary { cursor:pointer; padding:8px 12px; color:var(--muted); font-family:ui-monospace, Menlo, Consolas, monospace; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  details.tool.done > summary::before { content:"✓ "; color:#3fb27f; }
+  details.tool:not(.done) > summary::before { content:"… "; }
+  details.tool pre { margin:0; padding:8px 12px; border-top:1px solid var(--border); white-space:pre-wrap; word-break:break-word; font:12px/1.5 ui-monospace, Menlo, Consolas, monospace; max-height:280px; overflow:auto; }
+  .approval { display:flex; gap:8px; align-items:center; padding:8px 12px; border-top:1px solid var(--border); color:var(--text); }
+  .approval .allow { background:var(--accent); border-color:var(--accent); color:#fff; }
   .empty { color:var(--muted); text-align:center; margin-top:20vh; }
   form { padding:12px 16px 16px; border-top:1px solid var(--border); background:var(--panel); }
   form .wrap { flex-direction:row; align-items:flex-end; gap:8px; }
@@ -36,7 +43,7 @@
 </head>
 <body>
 <header>
-  <h1>Harness Chat</h1>
+  <h1>Harness Agent</h1>
   <span class="model" id="model"></span>
   <button id="clear" title="Apaga a conversa e o contexto">Nova conversa</button>
 </header>
@@ -49,7 +56,7 @@
 </form>
 
 <script>
-const KEY = "harness-chat-history";
+const KEY = "harness-agent-history";
 const $ = id => document.getElementById(id);
 const msgsEl = $("msgs"), logEl = $("log"), input = $("input"), sendBtn = $("send");
 let model = "";
@@ -93,15 +100,51 @@ function addMsg(role, content = "") {
   return el;
 }
 
+function addTool(call) {
+  const fn = call.function || {};
+  const args = typeof fn.arguments === "string" ? fn.arguments : JSON.stringify(fn.arguments || {}, null, 2);
+  const short = fn.name === "run_command" && fn.arguments?.command ? fn.arguments.command : args.replace(/\s+/g, " ");
+  const el = document.createElement("details");
+  el.className = "tool";
+  const sum = document.createElement("summary");
+  sum.textContent = `${fn.name}  ${short}`;
+  const pre = document.createElement("pre");
+  pre.textContent = args;
+  el.append(sum, pre);
+  msgsEl.append(el);
+  return el;
+}
+
+function fillResult(block, text) {
+  const pre = document.createElement("pre");
+  pre.textContent = text;
+  block.querySelector(".approval")?.remove();
+  block.append(pre);
+  block.classList.add("done");
+}
+
+// Desenha uma mensagem do histórico. `pending` guarda os blocos de tools aguardando resultado.
+function renderMessage(m, pending) {
+  if (m.role === "user") addMsg("user", m.content);
+  else if (m.role === "assistant") {
+    if (m.content) addMsg("assistant", m.content);
+    (m.tool_calls || []).forEach(c => pending.push(addTool(c)));
+  } else if (m.role === "tool") {
+    const block = pending.shift();
+    if (block) fillResult(block, m.content);
+  }
+}
+
 function redraw() {
   msgsEl.textContent = "";
   if (!history.length) {
     const e = document.createElement("div");
     e.className = "empty";
-    e.textContent = "Comece uma conversa. O histórico fica salvo neste navegador.";
+    e.textContent = "Peça algo ao agente. Ele pode listar, ler e escrever arquivos e rodar comandos no workspace.";
     msgsEl.append(e);
   }
-  history.forEach(m => addMsg(m.role, m.content));
+  const pending = [];
+  history.forEach(m => renderMessage(m, pending));
   scrollDown();
 }
 const scrollDown = () => { logEl.scrollTop = logEl.scrollHeight; };
@@ -111,15 +154,71 @@ function setBusy(busy) {
   sendBtn.type = busy ? "button" : "submit";
 }
 
+function askApproval(ev, block) {
+  block.open = true;
+  const box = document.createElement("div");
+  box.className = "approval";
+  const label = document.createElement("span");
+  label.textContent = "Executar este comando?";
+  const mk = (txt, allow, cls) => {
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = txt; b.className = cls;
+    b.onclick = () => {
+      box.remove();
+      fetch("/api/approve", { method: "POST", body: JSON.stringify({ id: ev.id, allow }) });
+    };
+    return b;
+  };
+  box.append(label, mk("Permitir", true, "allow"), mk("Negar", false, "deny"));
+  block.append(box);
+  scrollDown();
+}
+
+// Descarta no fim do turno uma chamada de tool sem todos os resultados (ex.: parou no meio).
+function trimIncomplete(turn) {
+  for (let i = turn.length - 1; i >= 0; i--) {
+    const calls = turn[i].tool_calls;
+    if (!calls) continue;
+    const results = turn.slice(i + 1).filter(m => m.role === "tool").length;
+    return results < calls.length ? turn.slice(0, i) : turn;
+  }
+  return turn;
+}
+
 async function send(text) {
   if (history.length === 0) msgsEl.textContent = "";
   history.push({ role: "user", content: text });
   save();
   addMsg("user", text);
-  const el = addMsg("assistant", "…");
-  let answer = "", reasoning = "";
+
+  const turn = [], pending = [];
+  let cur = null, failed = false;
   controller = new AbortController();
   setBusy(true);
+
+  function handle(ev) {
+    if (ev.type === "delta") {
+      if (!cur) cur = { el: addMsg("assistant", "…"), text: "", reasoning: "" };
+      cur.text += ev.content || "";
+      cur.reasoning += ev.reasoning || "";
+      render(cur.el, cur.text, cur.reasoning);
+    } else if (ev.type === "message") {
+      const m = ev.message;
+      turn.push(m);
+      if (m.role === "assistant" && cur) {
+        render(cur.el, m.content, cur.reasoning);
+        if (!m.content && !cur.reasoning) cur.el.remove();
+        (m.tool_calls || []).forEach(c => pending.push(addTool(c)));
+      } else renderMessage(m, pending);
+      if (m.role === "assistant") cur = null;
+    } else if (ev.type === "approval") {
+      if (pending[0]) askApproval(ev, pending[0]);
+    } else if (ev.type === "error") {
+      failed = true;
+      addMsg("error", "Erro: " + ev.message);
+    }
+    scrollDown();
+  }
 
   try {
     const res = await fetch("/api/chat", {
@@ -128,11 +227,7 @@ async function send(text) {
       body: JSON.stringify({ model, messages: history }),
       signal: controller.signal,
     });
-    if (!res.ok) {
-      let msg = res.statusText;
-      try { const j = await res.json(); msg = j.error?.message || j.error || msg; } catch {}
-      throw new Error(msg);
-    }
+    if (!res.ok) throw new Error(res.statusText);
     const reader = res.body.getReader();
     const dec = new TextDecoder();
     let buf = "";
@@ -141,34 +236,24 @@ async function send(text) {
       if (done) break;
       buf += dec.decode(value, { stream: true });
       let i;
-      while ((i = buf.indexOf("\n")) >= 0) {
+      while ((i = buf.indexOf("\n\n")) >= 0) {
         const line = buf.slice(0, i).trim();
-        buf = buf.slice(i + 1);
-        if (!line.startsWith("data:")) continue;
-        const data = line.slice(5).trim();
-        if (data === "[DONE]") continue;
-        const delta = JSON.parse(data).choices?.[0]?.delta || {};
-        reasoning += delta.reasoning || delta.reasoning_content || "";
-        answer += delta.content || "";
-        render(el, answer, reasoning);
-        scrollDown();
+        buf = buf.slice(i + 2);
+        if (line.startsWith("data:")) handle(JSON.parse(line.slice(5)));
       }
     }
   } catch (err) {
-    if (err.name !== "AbortError") {
-      el.className = "msg error";
-      el.textContent = "Erro: " + err.message;
-      if (!answer) { history.pop(); save(); return finish(); }  // não deixa a pergunta sem resposta no contexto
-    }
+    if (err.name !== "AbortError") { failed = true; addMsg("error", "Erro: " + err.message); }
   }
-  // guarda só a resposta final (sem o raciocínio) no contexto
-  const final = splitThink(answer).answer;
-  if (final) { history.push({ role: "assistant", content: final }); save(); }
-  else if (el.className === "msg assistant") { history.pop(); save(); el.remove(); }
-  finish();
-}
 
-function finish() { controller = null; setBusy(false); input.focus(); }
+  const kept = trimIncomplete(turn);
+  history.push(...kept);
+  if (failed && !kept.length) history.pop();   // pergunta sem resposta não fica no contexto
+  save();
+  controller = null;
+  setBusy(false);
+  input.focus();
+}
 
 $("form").addEventListener("submit", e => {
   e.preventDefault();

@@ -1,22 +1,65 @@
-"""Servidor do chat: serve a UI e repassa as requisições ao Ollama (API OpenAI-compatível).
+"""Servidor do agente: serve a UI e roda o loop de agente contra o Ollama (/api/chat).
 
 Sem dependências externas. Configuração por variáveis de ambiente:
-  OLLAMA_URL   base da API  (padrão: http://localhost:11434)
-  MODEL        modelo       (padrão: qwen3:8b)
-  HOST / PORT  onde servir  (padrão: 127.0.0.1:8000)
+  OLLAMA_URL    base da API            (padrão: http://localhost:11434)
+  MODEL         modelo                 (padrão: qwen3:8b)
+  NUM_CTX       janela de contexto     (padrão: 12288)
+  THINK         0 desliga o raciocínio (padrão: 1)
+  WORKSPACE     pasta das tools        (padrão: ./workspace)
+  AUTO_APPROVE  1 executa comandos sem pedir confirmação (padrão: 0)
+  HOST / PORT   onde servir            (padrão: 127.0.0.1:8000)
 """
 import json
 import os
+import threading
 import urllib.error
 import urllib.request
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from agent import run_turn
+
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434").rstrip("/")
 MODEL = os.environ.get("MODEL", "qwen3:8b")
+NUM_CTX = int(os.environ.get("NUM_CTX", "12288"))
+THINK = os.environ.get("THINK", "1") != "0"
+WORKSPACE = Path(os.environ.get("WORKSPACE", Path(__file__).parent / "workspace")).resolve()
+AUTO_APPROVE = os.environ.get("AUTO_APPROVE", "0") == "1"
 HOST = os.environ.get("HOST", "127.0.0.1")
 PORT = int(os.environ.get("PORT", "8000"))
 INDEX = Path(__file__).parent / "static" / "index.html"
+APPROVAL_TIMEOUT = 300
+
+pending = {}  # id -> {"event": Event, "allow": bool}
+
+
+def ollama_stream(model):
+    def stream(messages, tools):
+        body = {"model": model, "messages": messages, "tools": tools, "stream": True,
+                "options": {"num_ctx": NUM_CTX}}
+        if THINK:
+            body["think"] = True
+        req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=600) as resp:
+                for line in resp:
+                    if line.strip():
+                        chunk = json.loads(line)
+                        if chunk.get("error"):
+                            raise RuntimeError(chunk["error"])
+                        yield chunk
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode(errors="replace")
+            try:
+                detail = json.loads(detail).get("error", detail)
+            except ValueError:
+                pass
+            raise RuntimeError(detail) from None
+        except OSError as e:
+            raise RuntimeError(f"Não consegui falar com o Ollama em {OLLAMA_URL}: {e}") from None
+    return stream
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -27,53 +70,74 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _json_body(self):
+        return json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+
     def do_GET(self):
         if self.path in ("/", "/index.html"):
             self._send(200, INDEX.read_bytes(), "text/html; charset=utf-8")
         elif self.path == "/api/config":
-            self._send(200, json.dumps({"model": MODEL}).encode())
+            self._send(200, json.dumps({"model": MODEL, "workspace": str(WORKSPACE)}).encode())
         else:
             self._send(404, b'{"error":"not found"}')
 
     def do_POST(self):
-        if self.path != "/api/chat":
-            return self._send(404, b'{"error":"not found"}')
         try:
-            data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
-            messages = data["messages"]
-        except (ValueError, KeyError):
+            data = self._json_body()
+        except ValueError:
             return self._send(400, b'{"error":"corpo invalido"}')
+        if self.path == "/api/approve":
+            entry = pending.get(data.get("id"))
+            if entry:
+                entry["allow"] = bool(data.get("allow"))
+                entry["event"].set()
+            return self._send(200, b"{}")
+        if self.path == "/api/chat" and isinstance(data.get("messages"), list):
+            return self._chat(data)
+        self._send(404, b'{"error":"not found"}')
 
-        payload = {"model": data.get("model") or MODEL, "messages": messages, "stream": True}
-        req = urllib.request.Request(
-            f"{OLLAMA_URL}/v1/chat/completions",
-            data=json.dumps(payload).encode(),
-            headers={"Content-Type": "application/json"},
-        )
-        try:
-            upstream = urllib.request.urlopen(req, timeout=600)
-        except urllib.error.HTTPError as e:
-            return self._send(e.code, e.read() or b'{"error":"erro no Ollama"}')
-        except OSError as e:
-            msg = f"Nao consegui falar com o Ollama em {OLLAMA_URL}: {e}"
-            return self._send(502, json.dumps({"error": msg}).encode())
-
+    def _chat(self, data):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
+
+        def emit(event):
+            self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
+            self.wfile.flush()
+
+        def approve(name, args):
+            if AUTO_APPROVE:
+                return True
+            aid = uuid.uuid4().hex
+            entry = pending[aid] = {"event": threading.Event(), "allow": False}
+            try:
+                emit({"type": "approval", "id": aid, "name": name, "arguments": args})
+                entry["event"].wait(APPROVAL_TIMEOUT)
+                return entry["allow"]
+            finally:
+                pending.pop(aid, None)
+
+        WORKSPACE.mkdir(parents=True, exist_ok=True)
         try:
-            with upstream:
-                while chunk := upstream.read1(4096):
-                    self.wfile.write(chunk)
-                    self.wfile.flush()
+            run_turn(data["messages"], ollama_stream(data.get("model") or MODEL), emit, approve, WORKSPACE)
         except (BrokenPipeError, ConnectionResetError):
-            pass  # o navegador cancelou (botão parar)
+            return  # navegador cancelou
+        except Exception as e:
+            try:
+                emit({"type": "error", "message": str(e)})
+            except OSError:
+                return
+        try:
+            emit({"type": "done"})
+        except OSError:
+            pass
 
     def log_message(self, fmt, *args):
         pass
 
 
 if __name__ == "__main__":
-    print(f"Chat em http://{HOST}:{PORT}  ->  {OLLAMA_URL}  (modelo {MODEL})")
+    print(f"Agente em http://{HOST}:{PORT}  ->  {OLLAMA_URL}  (modelo {MODEL}, ctx {NUM_CTX})")
+    print(f"Workspace: {WORKSPACE}  |  confirmação de comandos: {'desligada' if AUTO_APPROVE else 'ligada'}")
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
