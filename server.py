@@ -7,6 +7,7 @@ Sem dependências externas. Configuração por variáveis de ambiente:
   THINK         0 desliga o raciocínio (padrão: 1)
   WORKSPACE     pasta das tools        (padrão: ./workspace)
   AUTO_APPROVE  1 executa comandos sem pedir confirmação (padrão: 0)
+  VALIDATOR_MODEL modelo do modo bypass (padrão: o mesmo de MODEL)
   HOST / PORT   onde servir            (padrão: 127.0.0.1:8000)
 """
 import json
@@ -19,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from agent import run_turn
+from validator import validate_command
 
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434").rstrip("/")
 MODEL = os.environ.get("MODEL", "qwen3:8b")
@@ -26,6 +28,7 @@ NUM_CTX = int(os.environ.get("NUM_CTX", "12288"))
 THINK = os.environ.get("THINK", "1") != "0"
 WORKSPACE = Path(os.environ.get("WORKSPACE", Path(__file__).parent / "workspace")).resolve()
 AUTO_APPROVE = os.environ.get("AUTO_APPROVE", "0") == "1"
+VALIDATOR_MODEL = os.environ.get("VALIDATOR_MODEL") or MODEL
 HOST = os.environ.get("HOST", "127.0.0.1")
 PORT = int(os.environ.get("PORT", "8000"))
 INDEX = Path(__file__).parent / "static" / "index.html"
@@ -60,6 +63,16 @@ def ollama_stream(model):
         except OSError as e:
             raise RuntimeError(f"Não consegui falar com o Ollama em {OLLAMA_URL}: {e}") from None
     return stream
+
+
+def validator_chat(messages, schema):
+    """Chamada isolada ao modelo: sem tools, sem histórico, temperatura 0, saída JSON."""
+    body = {"model": VALIDATOR_MODEL, "messages": messages, "stream": False, "format": schema,
+            "think": False, "options": {"num_ctx": NUM_CTX, "temperature": 0}}
+    req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        return json.load(resp)["message"]["content"]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -108,13 +121,21 @@ class Handler(BaseHTTPRequestHandler):
 
         def approve(name, args):
             if AUTO_APPROVE:
-                return True
+                return True, ""
+            if data.get("bypass"):
+                verdict, reason = validate_command(validator_chat, str(args.get("command", "")), str(WORKSPACE))
+                emit({"type": "validation", "verdict": verdict, "reason": reason})
+                if verdict == "safe":
+                    return True, ""
+                if verdict == "unsafe":
+                    return False, f"O validador de segurança bloqueou o comando: {reason}"
+                # 'unsure': cai para a confirmação humana abaixo
             aid = uuid.uuid4().hex
             entry = pending[aid] = {"event": threading.Event(), "allow": False}
             try:
                 emit({"type": "approval", "id": aid, "name": name, "arguments": args})
                 entry["event"].wait(APPROVAL_TIMEOUT)
-                return entry["allow"]
+                return entry["allow"], "O usuário negou a execução."
             finally:
                 pending.pop(aid, None)
 

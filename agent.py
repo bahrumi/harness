@@ -97,7 +97,7 @@ def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 1
     history  mensagens anteriores (user/assistant/tool)
     stream   callable(messages, tools) -> iterador de chunks da API /api/chat do Ollama
     emit     callable(evento) — 'delta' durante o streaming e 'message' a cada mensagem completa
-    approve  callable(nome, args) -> bool, chamado antes de tools em NEEDS_APPROVAL
+    approve  callable(nome, args) -> (permitido, motivo), chamado antes de tools em NEEDS_APPROVAL
     """
     msgs = [{"role": "system", "content": system_prompt(workspace)}, *history]
     for _ in range(max_steps):
@@ -128,10 +128,11 @@ def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 1
                     args = json.loads(args)
                 except ValueError:
                     args = {}
-            if name in NEEDS_APPROVAL and not approve(name, args):
-                result = "Erro: o usuário negou a execução."
-            else:
+            allowed, note = approve(name, args) if name in NEEDS_APPROVAL else (True, "")
+            if allowed:
                 result = run_tool(workspace, name, args)
+            else:
+                result = f"Erro: execução negada. {note}".strip()
             tool_msg = {"role": "tool", "tool_name": name, "content": result}
             msgs.append(tool_msg)
             emit({"type": "message", "message": tool_msg})

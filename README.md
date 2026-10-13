@@ -28,8 +28,18 @@ Sem dependências além do Python 3.8+.
 
 As tools de arquivo ficam restritas ao workspace (`./workspace`). **`run_command` não é um sandbox:** o comando roda com as suas permissões e só começa no workspace. Por isso a confirmação vem ligada; só use `AUTO_APPROVE=1` dentro de um container/VM.
 
+## Modo bypass (validador)
+
+Marcando **Modo bypass** na UI, cada `run_command` passa antes por uma segunda chamada ao modelo (`validator.py`) que **não vê a conversa**: só recebe o comando e o workspace, sem tools, temperatura 0, resposta em JSON. O veredito aparece no bloco da tool:
+
+- 🛡 **Seguro**: o comando roda sozinho.
+- 🛡 **Bloqueado**: não roda; o motivo volta ao agente, que pode tentar outra abordagem.
+- 🛡 **Incerto** (validador fora do ar ou resposta ilegível): cai para a confirmação manual.
+
+Por padrão usa o mesmo modelo (sem custo extra de VRAM); `VALIDATOR_MODEL` permite usar outro. O validador é uma heurística, **não uma barreira de segurança**: um 8B pode errar, e o texto do comando pode tentar enganá-lo (prompt injection). Combine com o Docker antes de confiar nele sem supervisão. O veredito só aparece ao vivo; ao recarregar a página ele não é restaurado.
+
 ## Configuração (variáveis de ambiente)
 
-`OLLAMA_URL` (`http://localhost:11434`), `MODEL` (`qwen3:8b`), `NUM_CTX` (`12288`), `THINK` (`1`; `0` desliga o raciocínio), `WORKSPACE` (`./workspace`), `AUTO_APPROVE` (`0`), `HOST`, `PORT`.
+`OLLAMA_URL` (`http://localhost:11434`), `MODEL` (`qwen3:8b`), `NUM_CTX` (`12288`), `THINK` (`1`; `0` desliga o raciocínio), `WORKSPACE` (`./workspace`), `AUTO_APPROVE` (`0`), `VALIDATOR_MODEL` (= `MODEL`), `HOST`, `PORT`.
 
 `NUM_CTX` importa: o padrão do Ollama é 4096 tokens, pouco para loops de agente. Em 8 GB de VRAM, 12288 com o Qwen3 8B Q4 cabe por pouco; reduza se o Ollama começar a usar a CPU.

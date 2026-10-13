@@ -28,8 +28,15 @@
   details.tool { align-self:flex-start; max-width:92%; width:100%; border:1px solid var(--border); border-radius:10px; background:var(--panel); font-size:13px; }
   details.tool > summary { cursor:pointer; padding:8px 12px; color:var(--muted); font-family:ui-monospace, Menlo, Consolas, monospace; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   details.tool.done > summary::before { content:"✓ "; color:#3fb27f; }
+  details.tool.failed > summary::before { content:"✗ "; color:#e46d80; }
   details.tool:not(.done) > summary::before { content:"… "; }
   details.tool pre { margin:0; padding:8px 12px; border-top:1px solid var(--border); white-space:pre-wrap; word-break:break-word; font:12px/1.5 ui-monospace, Menlo, Consolas, monospace; max-height:280px; overflow:auto; }
+  .validation { padding:8px 12px; border-top:1px solid var(--border); display:flex; gap:8px; align-items:baseline; }
+  .validation .badge { font-weight:600; font-size:12px; padding:1px 8px; border-radius:999px; flex:none; }
+  .validation.safe .badge { background:#1f5a40; color:#9be8c4; }
+  .validation.unsafe .badge { background:#5a1f2b; color:#f2a3b0; }
+  .validation.unsure .badge { background:#5a4a1f; color:#f0d38a; }
+  label.bypass { display:flex; align-items:center; gap:6px; font-size:13px; color:var(--muted); cursor:pointer; }
   .approval { display:flex; gap:8px; align-items:center; padding:8px 12px; border-top:1px solid var(--border); color:var(--text); }
   .approval .allow { background:var(--accent); border-color:var(--accent); color:#fff; }
   .empty { color:var(--muted); text-align:center; margin-top:20vh; }
@@ -45,6 +52,7 @@
 <header>
   <h1>Harness Agent</h1>
   <span class="model" id="model"></span>
+  <label class="bypass" title="Um segundo Qwen, sem o contexto da conversa, valida cada comando. Se ele tiver dúvida, pergunta a você."><input type="checkbox" id="bypass"> Modo bypass</label>
   <button id="clear" title="Apaga a conversa e o contexto">Nova conversa</button>
 </header>
 <div id="log"><div class="wrap" id="msgs"></div></div>
@@ -62,6 +70,9 @@ const msgsEl = $("msgs"), logEl = $("log"), input = $("input"), sendBtn = $("sen
 let model = "";
 let history = load();           // [{role, content}] — é isso que dá contexto ao modelo
 let controller = null;
+const bypassEl = $("bypass");
+try { bypassEl.checked = localStorage.getItem("harness-bypass") === "1"; } catch {}
+bypassEl.addEventListener("change", () => { try { localStorage.setItem("harness-bypass", bypassEl.checked ? "1" : "0"); } catch {} });
 
 function load() {
   try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch { return []; }
@@ -121,6 +132,7 @@ function fillResult(block, text) {
   block.querySelector(".approval")?.remove();
   block.append(pre);
   block.classList.add("done");
+  if (text.startsWith("Erro:")) block.classList.add("failed");
 }
 
 // Desenha uma mensagem do histórico. `pending` guarda os blocos de tools aguardando resultado.
@@ -174,6 +186,20 @@ function askApproval(ev, block) {
   scrollDown();
 }
 
+const VERDICTS = { safe: "Seguro", unsafe: "Bloqueado", unsure: "Incerto" };
+function showValidation(ev, block) {
+  const box = document.createElement("div");
+  box.className = "validation " + ev.verdict;
+  const badge = document.createElement("span");
+  badge.className = "badge";
+  badge.textContent = "🛡 " + (VERDICTS[ev.verdict] || ev.verdict);
+  const why = document.createElement("span");
+  why.textContent = ev.reason + (ev.verdict === "unsure" ? " — aguardando você." : "");
+  box.append(badge, why);
+  block.open = true;
+  block.append(box);
+}
+
 // Descarta no fim do turno uma chamada de tool sem todos os resultados (ex.: parou no meio).
 function trimIncomplete(turn) {
   for (let i = turn.length - 1; i >= 0; i--) {
@@ -213,6 +239,8 @@ async function send(text) {
       if (m.role === "assistant") cur = null;
     } else if (ev.type === "approval") {
       if (pending[0]) askApproval(ev, pending[0]);
+    } else if (ev.type === "validation") {
+      if (pending[0]) showValidation(ev, pending[0]);
     } else if (ev.type === "error") {
       failed = true;
       addMsg("error", "Erro: " + ev.message);
@@ -224,7 +252,7 @@ async function send(text) {
     const res = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model, messages: history }),
+      body: JSON.stringify({ model, messages: history, bypass: bypassEl.checked }),
       signal: controller.signal,
     });
     if (!res.ok) throw new Error(res.statusText);
