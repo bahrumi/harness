@@ -250,6 +250,43 @@ class TextCallTests(unittest.TestCase):
                          ("<tool_call>{quebrado</tool_call>", []))
 
 
+class FreshInfoTests(unittest.TestCase):
+    def test_prompt_has_todays_date_in_portuguese(self):
+        import datetime
+        now = datetime.datetime(2026, 10, 13, 15, 42, tzinfo=datetime.timezone(datetime.timedelta(hours=-3)))
+        self.assertEqual(agent.now_line(now), "Data e hora atuais: terça-feira, 13 de outubro de 2026, 15:42 (UTC-03:00)")
+        self.assertIn("13 de outubro de 2026", agent.system_prompt(Path("/w"), now=now))
+        self.assertIn("pesquise com web_search ANTES de responder", agent.system_prompt(Path("/w")))
+
+    def test_detects_questions_that_depend_on_current_info(self):
+        for q in ("quem é o atual presidente do brasil", "Qual a cotação do dólar hoje?", "me fale as últimas notícias de IA",
+                  "quando será o próximo eclipse", "qual a versão mais recente do python", "quem ganhou o jogo de ontem",
+                  "como está o clima em Recife", "o que aconteceu em 2025?", "quem é o CEO da OpenAI"):
+            self.assertTrue(agent.needs_fresh_info(q), q)
+        for q in ("explique recursão", "escreva um script que renomeia arquivos", "quem é você?", "quem és tu", "oi, tudo bem?",
+                  "como funciona um for em python"):
+            self.assertFalse(agent.needs_fresh_info(q), q)
+
+    def test_run_turn_nudges_only_the_copy_sent_to_the_model(self):
+        sent, events = [], []
+
+        def stream(msgs, tools):
+            sent.append(list(msgs))   # cópia: o run_turn estende a lista depois
+            return iter([{"message": {"content": "ok"}}])
+        history = [{"role": "user", "content": "quem é o atual presidente do brasil"}]
+        with tempfile.TemporaryDirectory() as d:
+            agent.run_turn(history, stream, events.append, lambda n, a: (True, "", None), Path(d))
+            self.assertIn("NÃO responda de memória", sent[0][-1]["content"])
+            self.assertIn("web_search agora", sent[0][-1]["content"])
+            self.assertEqual(history[0]["content"], "quem é o atual presidente do brasil")      # histórico guardado intacto
+            sent.clear()
+            agent.run_turn([{"role": "user", "content": "explique recursão"}], stream, events.append, lambda n, a: (True, "", None), Path(d))
+            self.assertEqual(sent[0][-1]["content"], "explique recursão")                         # pergunta atemporal: sem aviso
+            sent.clear()                                                                          # sem tools de web: não adianta empurrar
+            agent.run_turn(history, stream, events.append, lambda n, a: (True, "", None), Path(d), tools=agent.available_tools(False))
+            self.assertEqual(sent[0][-1]["content"], "quem é o atual presidente do brasil")
+
+
 class PersonalityTests(unittest.TestCase):
     def test_personality_is_appended_after_the_fixed_rules(self):
         base = agent.system_prompt(Path("/w"))

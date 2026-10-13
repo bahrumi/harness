@@ -56,6 +56,14 @@ As tools de arquivo ficam restritas ao workspace (`./workspace`). **`run_command
 
 `web_search` e `fetch_url` usam só a stdlib. `fetch_url` recusa localhost, redes privadas e link-local (inclusive em redirecionamentos), para o modelo não alcançar serviços da sua máquina ou rede. O texto que volta vem marcado como conteúdo não confiável, mas uma página maliciosa ainda pode tentar induzir o modelo: fique de olho nos blocos de tool. A URL em si pode carregar dados (`?x=...`), então use `WEB=0` para desligar as duas tools se isso for um risco para você. A busca do DuckDuckGo é um scraping e às vezes cai no anti-bot; nesse caso o erro sugere `SEARXNG_URL`.
 
+## Informação atual (data e pesquisa)
+
+O modelo não tem relógio e responde com a data do treinamento (por isso dizia que estávamos em 2023). Para corrigir:
+- O prompt fixo traz **a data e a hora de agora**, lidas a cada mensagem do relógio da máquina.
+- O prompt manda **pesquisar antes de responder** tudo que muda com o tempo (cargos, notícias, preços, versões, resultados, clima, "atual", "último", "hoje"), abrir a fonte com `fetch_url` para confirmar o que for importante, citar a URL, e dizer que não conseguiu verificar quando a busca falhar. Nunca afirmar data ou ano de memória.
+- Empurrão automático: se a pergunta *parecer* depender de informação atual (heurística por palavras: "atual", "hoje", "presidente", "cotação", "últimas notícias", anos 2023+, "quem é/ganhou"...), o servidor anexa um aviso à pergunta, só na cópia enviada ao modelo, mandando pesquisar com a data de hoje. O histórico guardado não muda. Não há aviso com `WEB=0`.
+- É uma heurística: perguntas atuais sem essas palavras dependem só da regra do prompt, e um modelo de 8B pode ignorá-la às vezes. Como o Ollama não tem como forçar o uso de uma tool, o próximo passo seria uma chamada classificadora ("isto depende de informação atual?") em vez das palavras-chave.
+
 ## Revisão de português
 
 A opção **Revisar português** (ligada por padrão) faz uma segunda chamada ao modelo depois que ele termina a resposta final. O revisor **não vê a conversa**: só recebe o texto (sem os blocos de código) e procura erros claros, como verbo mal conjugado, falta de concordância, palavra que não existe, frase sem sentido e caracteres chineses no meio do texto. Ele devolve **correções pontuais** (`trecho` → `correção`, com o motivo), e a UI mostra o que mudou num aviso "✎ Português revisado" que abre com o antes e o depois. O histórico guarda o texto já corrigido.
