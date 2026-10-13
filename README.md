@@ -14,7 +14,7 @@ Sem dependências além do Python 3.8+.
 ## Como funciona
 
 - `server.py` serve a UI e expõe `/api/chat` (stream de eventos SSE) e `/api/approve`.
-- `agent.py` tem o loop: chama o modelo → executa as tools pedidas → devolve os resultados → repete até o modelo responder sem tools (máx. 15 passos).
+- `agent.py` tem o loop: chama o modelo → executa as tools pedidas → devolve os resultados → repete até o modelo responder sem tools (máx. 25 passos, uma tool por passo).
 - O histórico (incluindo chamadas e resultados de tools) fica no `localStorage` do navegador e é reenviado a cada mensagem. O raciocínio (`<think>`) não entra no contexto.
 
 ## Tools

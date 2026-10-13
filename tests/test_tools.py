@@ -61,6 +61,32 @@ class EnvironmentTests(unittest.TestCase):
         self.assertIn("Nunca devolva uma lista de comandos", prompt)
 
 
+class OneToolPerStepTests(unittest.TestCase):
+    def test_only_first_call_runs_and_model_is_told(self):
+        def call(cmd):
+            return {"function": {"name": "run_command", "arguments": {"command": cmd}}}
+        seen = []
+
+        def stream(msgs, tools):
+            seen.append(msgs)
+            if msgs[-1]["role"] == "user":
+                yield {"message": {"tool_calls": [call("echo compilou"), call("echo executou")]}}
+            else:
+                yield {"message": {"content": "feito"}}
+        events = []
+        with tempfile.TemporaryDirectory() as d:
+            agent.run_turn([{"role": "user", "content": "x"}], stream, events.append,
+                           lambda n, a: (True, "", None), Path(d))
+        msgs = [e["message"] for e in events if e["type"] == "message"]
+        self.assertEqual(len(msgs[0]["tool_calls"]), 1)            # histórico só guarda a chamada executada
+        tool_results = [m["content"] for m in msgs if m["role"] == "tool"]
+        self.assertEqual(len(tool_results), 1)
+        self.assertIn("compilou", tool_results[0])
+        self.assertNotIn("executou", " ".join(tool_results))
+        self.assertIn("só esta foi executada", tool_results[0])
+        self.assertEqual(msgs[-1]["content"], "feito")
+
+
 class SudoTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

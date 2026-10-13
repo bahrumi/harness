@@ -182,6 +182,7 @@ Ambiente real (não presuma outro sistema):
 
 Como trabalhar:
 - Faça você mesmo. Nunca devolva uma lista de comandos para o usuário rodar: rode-os com run_command.
+- Chame UMA ferramenta por vez e leia o resultado antes da próxima: nunca emita compilar + executar na mesma resposta, nem encadeie com `;`. Programas compilados seguem este fluxo: escrever o código → compilar → se der erro, ler as mensagens, corrigir o arquivo e compilar de novo → só com a compilação bem-sucedida (exit 0) executar/testar.
 - Se um comando falhar, leia o erro, descubra a causa e tente de novo com a correção. Só pare quando a tarefa estiver concluída e verificada, ou quando realmente precisar de algo que só o usuário pode dar.
 - Para instalar algo, use o gerenciador de pacotes acima, sem prompts interativos. Comandos com sudo são permitidos: o usuário digita a senha na interface ao aprovar; nunca peça a senha no chat.
 - Programas que ficam abertos (janelas, servidores) travam a ferramenta: rode com `timeout 5 ./programa` só para verificar que iniciam, ou em segundo plano com a saída redirecionada (`nohup ./programa >/dev/null 2>&1 &`; sem o redirecionamento a ferramenta trava), e diga ao usuário como abri-los de verdade.
@@ -189,7 +190,7 @@ Como trabalhar:
 - Ao terminar, responda em poucas linhas o que foi feito e como usar."""
 
 
-def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 15, tools=None):
+def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 25, tools=None):
     """Roda um turno do agente.
 
     history  mensagens anteriores (user/assistant/tool)
@@ -213,6 +214,9 @@ def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 1
                 emit({"type": "delta", "content": m["content"]})
             calls += m.get("tool_calls") or []
 
+        # Uma tool por passo: o modelo precisa ver o resultado de uma (ex.: o build) antes de decidir a próxima.
+        skipped = len(calls) - 1 if calls else 0
+        calls = calls[:1]
         reply = {"role": "assistant", "content": strip_think(content)}
         if calls:
             reply["tool_calls"] = calls
@@ -238,6 +242,9 @@ def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 1
                 else:
                     result = f"Erro: execução negada. {note}".strip()
                 password = None
+            if skipped:
+                result += (f"\n[Nota do sistema: você pediu {skipped + 1} chamadas de uma vez; só esta foi executada. "
+                           "Faça uma por vez e confira o resultado antes da próxima.]")
             tool_msg = {"role": "tool", "tool_name": name, "content": result}
             msgs.append(tool_msg)
             emit({"type": "message", "message": tool_msg})
