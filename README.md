@@ -17,9 +17,25 @@ Sem dependências além do Python 3.8+.
 - `agent.py` tem o loop: chama o modelo → executa as tools pedidas → devolve os resultados → repete até o modelo responder sem tools (máx. 25 passos, uma tool por passo).
 - O histórico (incluindo chamadas e resultados de tools) fica no `localStorage` do navegador e é reenviado a cada mensagem. O raciocínio (`<think>`) não entra no contexto.
 
-## Prompt de sistema
+## Prompt de sistema e perfis
 
-Antes das suas mensagens, o servidor envia ao modelo um prompt de sistema (`DEFAULT_SYSTEM_PROMPT` em `agent.py`) com a pasta de trabalho, o ambiente detectado (distro, gerenciador de pacotes, ferramentas instaladas) e as regras de trabalho do agente. O botão **Prompt** no topo da UI abre um editor; as mudanças valem a partir da próxima mensagem e ficam no `localStorage`. **Restaurar padrão** (ou salvar o texto igual ao padrão) remove a personalização, e aí você volta a receber as melhorias do padrão. Mantenha `{workspace}` e `{environment}` no texto para o sistema preencher esses dados. O prompt do validador do modo bypass é separado (`validator.py`) e não é editável pela UI.
+O prompt de sistema é **responsabilidade do projeto** e não é editável pela UI: ele traz as regras de trabalho do agente (executar em vez de explicar, uma tool por vez, fluxo de compilação, sudo, imagens), o ambiente detectado da sua máquina e a pasta de trabalho (`DEFAULT_SYSTEM_PROMPT` em `agent.py`).
+
+O que você controla é o **perfil** do modelo. Cada perfil é uma pasta em `profiles/` com dois arquivos independentes:
+
+```
+profiles/Luna/avatar.png        foto: só aparece na interface, nunca vai para o modelo
+profiles/Luna/personality.md    personalidade: o único texto do perfil que o modelo recebe
+```
+
+(`avatar_original.*` é só a foto original reduzida, para reabrir o editor de recorte.)
+
+- Escreva em `personality.md` como o modelo deve tratar você, trejeitos e preferências. Ele é anexado **depois** do prompt fixo, numa seção que diz que ela define só o tom e o estilo e que as regras de trabalho prevalecem. Ou seja, uma personalidade não consegue desligar a confirmação de comandos nem as outras regras.
+- O seletor no topo escolhe o perfil ativo (ou "Sem perfil": só o prompt fixo). **Perfis…** abre o gerenciador: criar, editar (foto com editor de recorte: arrastar, zoom, girar; e a personalidade), usar e excluir. O nome do perfil é o nome da pasta e não muda depois.
+- O servidor lê `personality.md` a cada mensagem: dá para editar o arquivo no seu editor de texto e vale na hora, sem reiniciar. Trocar de perfil no meio da conversa vale para as próximas respostas; o histórico anterior continua como estava.
+- A foto vira uma bolinha de 48px ao lado de cada mensagem da IA (sem foto, a inicial do perfil). O usuário ainda não tem foto.
+- `profiles/` fica fora do git (`.gitignore`), pois tem dados pessoais. Mude a pasta com `PROFILES_DIR`.
+- Quem tinha a foto antiga guardada no navegador: ela é migrada sozinha para um perfil chamado "Assistente".
 
 ## Tools
 
@@ -30,7 +46,7 @@ Antes das suas mensagens, o servidor envia ao modelo um prompt de sistema (`DEFA
 | `write_file` | cria/sobrescreve um arquivo no workspace | não |
 | `web_search` | busca na internet (DuckDuckGo, ou SearXNG com `SEARXNG_URL`) | não |
 | `fetch_url` | baixa uma página http(s) e devolve o texto | não |
-| `search_images` | busca imagens no Wikimedia Commons | não |
+| `search_images` | busca imagens na web aberta e no Wikimedia Commons | não |
 | `show_image` | mostra uma imagem na conversa (largura, altura, alinhamento, legenda à escolha do modelo) | não |
 | `run_command` | roda um comando de shell (timeout 60s; 300s com sudo) | **sim**, botão Permitir/Negar na UI |
 
@@ -39,12 +55,6 @@ As tools de arquivo ficam restritas ao workspace (`./workspace`). **`run_command
 ## Internet
 
 `web_search` e `fetch_url` usam só a stdlib. `fetch_url` recusa localhost, redes privadas e link-local (inclusive em redirecionamentos), para o modelo não alcançar serviços da sua máquina ou rede. O texto que volta vem marcado como conteúdo não confiável, mas uma página maliciosa ainda pode tentar induzir o modelo: fique de olho nos blocos de tool. A URL em si pode carregar dados (`?x=...`), então use `WEB=0` para desligar as duas tools se isso for um risco para você. A busca do DuckDuckGo é um scraping e às vezes cai no anti-bot; nesse caso o erro sugere `SEARXNG_URL`.
-
-## Foto de perfil da IA
-
-O círculo no canto esquerdo do topo abre o diálogo da foto. Ao escolher a imagem abre um editor de recorte: **arraste** para posicionar, dê **zoom** com o controle ou a rodinha do mouse (1x a 4x), **gire** de 90 em 90° e **Resetar** volta ao início. O círculo mostra o que vai aparecer; o recorte nunca deixa buracos. A foto vira uma bolinha de 48px ao lado de cada mensagem da IA (os blocos de tools e as imagens ficam alinhados com os balões). Sem foto, aparece um círculo com "IA".
-
-**Ajustar foto** reabre o editor com o original (reduzido a no máximo 768px) para você mudar posição e zoom sem enviar o arquivo de novo. Tudo fica só no `localStorage` deste navegador: não vai para o servidor nem para o modelo. O usuário ainda não tem foto.
 
 ## Markdown e imagens
 
@@ -58,7 +68,8 @@ Imagens:
   - `caption` é a legenda (sempre texto puro).
 - **Verificação:** depois de cada resposta, o harness confere se as imagens http(s) do texto carregam. Se alguma falhar (modelos pequenos inventam URLs), o modelo recebe o erro numa chamada `check_images` visível na conversa e pode corrigir a resposta (até 2 vezes por turno). Imagens que carregam não custam nenhuma volta extra.
 - O navegador **nunca acessa a internet direto**: as imagens passam pelo servidor (`/api/image`), que usa as mesmas proteções do `fetch_url` (nada de rede interna), confere o conteúdo pelo cabeçalho do arquivo (não pelo `Content-Type`) e recusa SVG.
-- Onde o modelo acha imagens: `search_images` (Wikimedia Commons), a lista de imagens que o `fetch_url` devolve para cada página, ou URLs que você der.
+- **Onde o modelo acha imagens (sem lista de sites permitidos):** `search_images` mistura a web aberta (qualquer site, via Bing Imagens) com o Wikimedia Commons (licença livre, bom para termos raros ou científicos); pode pedir só uma das fontes. Também vale a lista de imagens que o `fetch_url` devolve para cada página e URLs que você der. As imagens da web aberta podem ter direitos autorais e alguns sites bloqueiam hotlink (o modelo recebe o erro e tenta outra).
+- **Verificação (continua valendo):** só entra imagem de verdade (PNG, JPEG, GIF ou WebP até 8 MB, conferidos pelo cabeçalho do arquivo, nunca pelo `Content-Type`; SVG é recusado), e rede interna segue bloqueada.
 - `WEB=0` desliga as tools de imagem e o proxy.
 - Modelos pequenos às vezes improvisam o formato. O harness é tolerante:
   - Imagens escritas como tag (`<show_image url=".." align=".." />`, `<img src="..">`, `<image>{json}</image>`, com ou sem `<center>`) viram a sintaxe Markdown **no mesmo lugar do texto**. Trechos de código ficam intactos, e a legenda é saneada.
@@ -71,7 +82,7 @@ Quando o comando contém `sudo`, a UI mostra um campo de senha junto do botão *
 - vai só para aquela execução, por um pipe lido pelo shim `bin/sudo` (nunca por argumento, variável de ambiente ou arquivo), e depois é descartada;
 - não entra no histórico, no `localStorage`, nos eventos nem na saída devolvida ao modelo (se o comando a imprimir, vira `***`).
 
-Limite: enquanto roda, o comando aprovado consegue ler essa senha, como qualquer processo seu. **Leia o comando antes de executar.** O servidor escuta só em `127.0.0.1` por padrão; não exponha `HOST` na rede, porque a senha trafega em HTTP puro.
+Limite: enquanto roda, o comando aprovado consegue ler essa senha, como qualquer processo seu. **Leia o comando antes de executar.** O servidor escuta só em `127.0.0.1` por padrão; não exponha `HOST` na rede, porque a senha trafega em HTTP puro. Ele também recusa requisições de outros sites abertos no seu navegador (cabeçalho `Origin` diferente) e de nomes de host que não sejam locais (DNS rebinding).
 
 ## Modo bypass (validador)
 
@@ -86,13 +97,13 @@ Por padrão usa o mesmo modelo (sem custo extra de VRAM); `VALIDATOR_MODEL` perm
 
 ## Configuração (variáveis de ambiente)
 
-`OLLAMA_URL` (`http://localhost:11434`), `MODEL` (`qwen3:8b`), `NUM_CTX` (`8192`), `THINK` (`1`; `0` desliga o raciocínio), `WORKSPACE` (`./workspace`), `AUTO_APPROVE` (`0`), `VALIDATOR_MODEL` (= `MODEL`), `WEB` (`1`), `SEARXNG_URL`, `HOST`, `PORT`.
+`OLLAMA_URL` (`http://localhost:11434`), `MODEL` (`qwen3:8b`), `NUM_CTX` (`8192`), `THINK` (`1`; `0` desliga o raciocínio), `WORKSPACE` (`./workspace`), `PROFILES_DIR` (`./profiles`), `AUTO_APPROVE` (`0`), `VALIDATOR_MODEL` (= `MODEL`), `WEB` (`1`), `SEARXNG_URL`, `HOST`, `PORT`.
 
 `NUM_CTX` importa: o padrão do Ollama é 4096 tokens, pouco para loops de agente. Em 8 GB de VRAM, 12288 com o Qwen3 8B Q4 já joga parte do modelo na CPU (confira a coluna `PROCESSOR` do `ollama ps`, o ideal é `100% GPU`), por isso o padrão é 8192. Com `OLLAMA_FLASH_ATTENTION=1` e `OLLAMA_KV_CACHE_TYPE=q8_0` no serviço do Ollama dá para subir o contexto.
 
 ## Testes
 
 ```bash
-python3 -m unittest discover -s tests   # backend
+python3 -m unittest discover -s tests   # backend (tools, agente, perfis, servidor)
 node --test tests/markdown.test.mjs      # renderizador de Markdown
 ```

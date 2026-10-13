@@ -10,6 +10,7 @@ Sem dependências externas. Configuração por variáveis de ambiente:
   VALIDATOR_MODEL modelo do modo bypass (padrão: o mesmo de MODEL)
   WEB           0 desliga as tools de internet (padrão: 1)
   SEARXNG_URL   usa uma instância SearXNG na busca, em vez do DuckDuckGo
+  PROFILES_DIR  pasta dos perfis       (padrão: ./profiles)
   HOST / PORT   onde servir            (padrão: 127.0.0.1:8000)
 """
 import json
@@ -23,7 +24,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import web
-from agent import DEFAULT_SYSTEM_PROMPT, available_tools, run_turn, uses_sudo
+from agent import available_tools, run_turn, uses_sudo
+from profiles import KEEP, Profiles, ProfileError
 from validator import validate_command
 
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434").rstrip("/")
@@ -37,6 +39,8 @@ WEB = os.environ.get("WEB", "1") != "0"
 HOST = os.environ.get("HOST", "127.0.0.1")
 PORT = int(os.environ.get("PORT", "8000"))
 INDEX = Path(__file__).parent / "static" / "index.html"
+PROFILES = Profiles(os.environ.get("PROFILES_DIR") or Path(__file__).parent / "profiles")
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
 APPROVAL_TIMEOUT = 300
 
 pending = {}  # id -> {"event": Event, "allow": bool}
@@ -93,18 +97,88 @@ class Handler(BaseHTTPRequestHandler):
     def _json_body(self):
         return json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
 
+    def _allowed(self):
+        """Só aceita requisições feitas pela própria página: barra outros sites abertos no seu navegador
+        (que poderiam mandar POST/PUT/DELETE para localhost) e DNS rebinding."""
+        host = self.headers.get("Host", "")
+        origin = self.headers.get("Origin")
+        ok = not (HOST in LOOPBACK and (urllib.parse.urlsplit("//" + host).hostname or "") not in LOOPBACK)
+        if origin is not None and urllib.parse.urlsplit(origin).netloc != host:
+            ok = False
+        if not ok:
+            self._send(403, b'{"error":"origem nao permitida"}')
+        return ok
+
+    def _profile_path(self):
+        """/api/profiles[/<id>[/avatar|/original]] -> (id, sub) ou None."""
+        parts = urllib.parse.urlsplit(self.path).path.split("/")
+        if parts[:3] != ["", "api", "profiles"] or len(parts) > 5:
+            return None
+        pid = urllib.parse.unquote(parts[3]) if len(parts) > 3 else ""
+        return pid, (parts[4] if len(parts) > 4 else "")
+
+    def _profile_get(self, pid, sub):
+        try:
+            if not pid:
+                return self._send(200, json.dumps({"profiles": PROFILES.list()}).encode())
+            if sub in ("avatar", "original"):
+                f = (PROFILES.avatar_file if sub == "avatar" else PROFILES.original_file)(pid)
+                if not f:
+                    return self._send(404, b'{"error":"sem imagem"}')
+                ctype = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}.get(f.suffix[1:], "application/octet-stream")
+                return self._send(200, f.read_bytes(), ctype, [("Cache-Control", "no-cache"), ("X-Content-Type-Options", "nosniff"),
+                                                              ("Content-Security-Policy", "default-src 'none'; sandbox")])
+            prof = None if sub else PROFILES.get(pid)
+            return self._send(200, json.dumps(prof).encode()) if prof else self._send(404, b'{"error":"perfil nao encontrado"}')
+        except ProfileError as e:
+            self._send(400, json.dumps({"error": str(e)}).encode())
+
     def do_GET(self):
-        if self.path in ("/", "/index.html"):
+        if not self._allowed():
+            return
+        route = self._profile_path()
+        if route:
+            self._profile_get(*route)
+        elif self.path in ("/", "/index.html"):
             self._send(200, INDEX.read_bytes(), "text/html; charset=utf-8")
         elif self.path == "/markdown.js":
             self._send(200, (INDEX.parent / "markdown.js").read_bytes(), "application/javascript; charset=utf-8")
         elif self.path.startswith("/api/image?"):
             self._image()
         elif self.path == "/api/config":
-            self._send(200, json.dumps({"model": MODEL, "workspace": str(WORKSPACE),
-                                        "system_prompt": DEFAULT_SYSTEM_PROMPT}).encode())
+            self._send(200, json.dumps({"model": MODEL, "workspace": str(WORKSPACE), "profiles_dir": str(PROFILES.root)}).encode())
         else:
             self._send(404, b'{"error":"not found"}')
+
+    def do_PUT(self):
+        if not self._allowed():
+            return
+        route = self._profile_path()
+        if not route or not route[0] or route[1]:
+            return self._send(404, b'{"error":"not found"}')
+        try:
+            data = self._json_body()
+            PROFILES.save(route[0],
+                          personality=data["personality"] if "personality" in data else KEEP,
+                          avatar=data["avatar"] if "avatar" in data else KEEP,
+                          original=data["avatar_original"] if "avatar_original" in data else KEEP)
+            self._send(200, json.dumps(PROFILES.get(route[0])).encode())
+        except (ValueError, TypeError):
+            self._send(400, b'{"error":"corpo invalido"}')
+        except ProfileError as e:
+            self._send(400, json.dumps({"error": str(e)}).encode())
+
+    def do_DELETE(self):
+        if not self._allowed():
+            return
+        route = self._profile_path()
+        if not route or not route[0] or route[1]:
+            return self._send(404, b'{"error":"not found"}')
+        try:
+            PROFILES.delete(route[0])
+            self._send(200, b"{}")
+        except ProfileError as e:
+            self._send(400, json.dumps({"error": str(e)}).encode())
 
     def _image(self):
         """Proxy de imagens: o navegador nunca fala direto com a internet; vale a mesma proteção do fetch_url."""
@@ -119,6 +193,8 @@ class Handler(BaseHTTPRequestHandler):
                                               ("Content-Security-Policy", "default-src 'none'; sandbox")])
 
     def do_POST(self):
+        if not self._allowed():
+            return
         try:
             data = self._json_body()
         except ValueError:
@@ -171,7 +247,7 @@ class Handler(BaseHTTPRequestHandler):
         WORKSPACE.mkdir(parents=True, exist_ok=True)
         try:
             run_turn(data["messages"], ollama_stream(data.get("model") or MODEL), emit, approve, WORKSPACE,
-                     tools=available_tools(WEB), system=str(data.get("system_prompt") or "")[:20000])
+                     tools=available_tools(WEB), personality=PROFILES.personality(data.get("profile")))
         except (BrokenPipeError, ConnectionResetError):
             return  # navegador cancelou
         except Exception as e:

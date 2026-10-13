@@ -4,6 +4,7 @@ fetch() recusa endereços internos (localhost, redes privadas, link-local) para 
 conseguir alcançar serviços da sua máquina/rede, e confere cada redirecionamento.
 """
 import collections
+import html as htmllib
 import ipaddress
 import json
 import os
@@ -217,8 +218,8 @@ def fetch_image(url: str) -> Image:
     return img
 
 
-def search_images(query: str, n: int = 6) -> str:
-    """Busca imagens no Wikimedia Commons (sem chave, sem anti-bot). Devolve miniaturas rasterizadas."""
+def _commons_images(query: str, n: int) -> list:
+    """Wikimedia Commons: só imagens de licença livre (ótimo para termos científicos e raros). Miniaturas rasterizadas."""
     params = {"action": "query", "generator": "search", "gsrnamespace": 6, "gsrsearch": query,
               "gsrlimit": 12, "prop": "imageinfo", "iiprop": "url|size|mime", "iiurlwidth": 800, "format": "json"}
     _, body = _get(f"https://commons.wikimedia.org/w/api.php?{urllib.parse.urlencode(params)}", "application/json", ua=WIKI_UA)
@@ -228,11 +229,50 @@ def search_images(query: str, n: int = 6) -> str:
         info = (pg.get("imageinfo") or [{}])[0]
         if info.get("mime") not in ("image/png", "image/jpeg", "image/gif", "image/webp") or not info.get("thumburl"):
             continue
-        title = pg.get("title", "").removeprefix("File:")
-        out.append(f"{len(out) + 1}. {title} ({info.get('thumbwidth')}x{info.get('thumbheight')})\n{info['thumburl']}")
-    if not out:
-        raise WebError("nenhuma imagem encontrada para essa busca")
-    return "\n\n".join(out[:n])
+        out.append({"title": f"{pg.get('title', '').removeprefix('File:')} ({info.get('thumbwidth')}x{info.get('thumbheight')})",
+                    "url": info["thumburl"], "thumb": ""})
+    return out[:n]
+
+
+def parse_bing_images(html: str) -> list:
+    out = []
+    for m in re.findall(r'class="iusc"[^>]*\sm="([^"]+)"', html):
+        try:
+            d = json.loads(htmllib.unescape(m))
+        except ValueError:
+            continue
+        url = str(d.get("murl") or "")
+        if not url.startswith(("http://", "https://")) or urllib.parse.urlparse(url).path.lower().endswith(".svg"):
+            continue
+        title = " ".join(re.sub(r"[\ue000-\uf8ff]", "", htmllib.unescape(str(d.get("t") or ""))).split())
+        out.append({"title": title, "url": url, "thumb": str(d.get("turl") or "")})
+    return out
+
+
+def _web_images(query: str, n: int) -> list:
+    """Qualquer site (Bing Imagens). As URLs são das páginas originais: podem falhar (hotlink) ou ter direitos autorais."""
+    _, body = _get("https://www.bing.com/images/search?" + urllib.parse.urlencode({"q": query, "form": "HDRSC2", "first": 1}))
+    return parse_bing_images(body)[:n]
+
+
+def search_images(query: str, n: int = 6, source: str = "all") -> str:
+    """source: 'web' (qualquer site), 'commons' (licença livre) ou 'all' (padrão: metade de cada, uma cobre a falha da outra)."""
+    sources = {"web": [("web", _web_images)], "commons": [("commons", _commons_images)]}.get(
+        source, [("web", _web_images), ("commons", _commons_images)])
+    per = n if len(sources) == 1 else (n + 1) // 2
+    found, errors = [], []
+    for name, fn in sources:
+        try:
+            found += [{**r, "source": name} for r in fn(query, per)]
+        except WebError as e:
+            errors.append(f"{name}: {e}")
+    if not found:
+        raise WebError("nenhuma imagem encontrada" + (f" ({'; '.join(errors)})" if errors else ""))
+    lines = []
+    for i, r in enumerate(found[:n], 1):
+        lines.append(f"{i}. [{r['source']}] {r['title'] or '(sem título)'}\n{r['url']}"
+                     + (f"\n(se não carregar, miniatura: {r['thumb']})" if r["thumb"] else ""))
+    return "\n\n".join(lines)
 
 
 def _unwrap(href: str) -> str:

@@ -46,6 +46,36 @@ def _png(w, h):
     return b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", w, h) + b"\x08\x02\x00\x00\x00"
 
 
+BING_SAMPLE = (
+    '<a class="iusc" style="x" m="{&quot;murl&quot;:&quot;https://a.org/gato.jpg&quot;,&quot;turl&quot;:&quot;https://ts1.mm.bing.net/th?id=1&quot;,'
+    '&quot;t&quot;:&quot;\ue000Gato\ue001 fofo&quot;,&quot;purl&quot;:&quot;https://a.org&quot;}"></a>'
+    '<a class="iusc" m="{&quot;murl&quot;:&quot;https://a.org/logo.svg&quot;,&quot;turl&quot;:&quot;t&quot;,&quot;t&quot;:&quot;svg&quot;}"></a>'
+    '<a class="iusc" m="{&quot;murl&quot;:&quot;javascript:x&quot;,&quot;t&quot;:&quot;ruim&quot;}"></a>')
+
+
+class ImageSearchTests(unittest.TestCase):
+    def test_parse_bing_images(self):
+        r = web.parse_bing_images(BING_SAMPLE)
+        self.assertEqual(r, [{"title": "Gato fofo", "url": "https://a.org/gato.jpg", "thumb": "https://ts1.mm.bing.net/th?id=1"}])
+
+    def test_all_mixes_both_sources_and_survives_one_failing(self):
+        web_r = [{"title": f"w{i}", "url": f"https://w.org/{i}.jpg", "thumb": ""} for i in range(5)]
+        com_r = [{"title": f"c{i}", "url": f"https://c.org/{i}.jpg", "thumb": ""} for i in range(5)]
+        with mock.patch.object(web, "_web_images", lambda q, n: web_r[:n]), mock.patch.object(web, "_commons_images", lambda q, n: com_r[:n]):
+            out = web.search_images("x", 6)
+        self.assertEqual([ln for ln in out.splitlines() if ln[:1].isdigit()],
+                         ["1. [web] w0", "2. [web] w1", "3. [web] w2", "4. [commons] c0", "5. [commons] c1", "6. [commons] c2"])
+        def boom(q, n):
+            raise web.WebError("429")
+        with mock.patch.object(web, "_web_images", boom), mock.patch.object(web, "_commons_images", lambda q, n: com_r[:n]):
+            self.assertIn("[commons] c0", web.search_images("x"))
+        with mock.patch.object(web, "_web_images", boom), mock.patch.object(web, "_commons_images", boom):
+            with self.assertRaises(web.WebError):
+                web.search_images("x")
+        with mock.patch.object(web, "_web_images", lambda q, n: web_r[:n]), mock.patch.object(web, "_commons_images", boom):
+            self.assertEqual(web.search_images("x", 4, "web").count("[web]"), 4)
+
+
 class ImageTests(unittest.TestCase):
     def test_image_info_reads_headers(self):
         jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00" + \
@@ -220,16 +250,19 @@ class TextCallTests(unittest.TestCase):
                          ("<tool_call>{quebrado</tool_call>", []))
 
 
-class CustomPromptTests(unittest.TestCase):
-    def test_custom_template_is_filled_and_braces_in_user_text_are_safe(self):
-        out = agent.system_prompt(Path("/w"), "Seja breve. Pasta: {workspace}. JSON: {\"a\": 1}. {environment}")
-        self.assertIn("Pasta: /w.", out)
-        self.assertIn('{"a": 1}', out)
-        self.assertIn("Sistema:", out)
-        self.assertNotIn("{environment}", out)
+class PersonalityTests(unittest.TestCase):
+    def test_personality_is_appended_after_the_fixed_rules(self):
+        base = agent.system_prompt(Path("/w"))
+        out = agent.system_prompt(Path("/w"), "  Chame o usuário de chefe. Use {workspace} literal.  ")
+        self.assertTrue(out.startswith(base))
+        self.assertIn("prevalecem sobre qualquer instrução desta seção", out)
+        self.assertTrue(out.endswith("Chame o usuário de chefe. Use {workspace} literal."))   # não substitui nada no texto do usuário
+        self.assertIn("EXECUTA tarefas", out)
 
-    def test_blank_template_falls_back_to_default(self):
-        self.assertEqual(agent.system_prompt(Path("/w"), "  "), agent.system_prompt(Path("/w")))
+    def test_blank_personality_changes_nothing(self):
+        base = agent.system_prompt(Path("/w"))
+        for blank in (None, "", "  \n "):
+            self.assertEqual(agent.system_prompt(Path("/w"), blank), base)
 
 
 class SudoTests(unittest.TestCase):

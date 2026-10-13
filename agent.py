@@ -37,10 +37,12 @@ TOOLS = [
         "parameters": {"type": "object", "required": ["url"], "properties": {
             "url": {"type": "string", "description": "URL completa, com http:// ou https://"}}}}},
     {"type": "function", "function": {
-        "name": "search_images", "description": "Busca imagens (Wikimedia Commons) e devolve título, tamanho e URL de cada uma. "
-        "Use a URL com show_image para mostrá-las ao usuário.",
+        "name": "search_images", "description": "Busca imagens e devolve título e URL de cada uma, com a fonte entre colchetes. "
+        "Por padrão mistura a web aberta (qualquer site) com o Wikimedia Commons (licença livre, ótimo para termos científicos/raros). "
+        "Escolha pelo título e use a URL em show_image ou no Markdown.",
         "parameters": {"type": "object", "required": ["query"], "properties": {
-            "query": {"type": "string", "description": "O que procurar (de preferência em inglês)"}}}}},
+            "query": {"type": "string", "description": "O que procurar (de preferência em inglês)"},
+            "source": {"type": "string", "enum": ["all", "web", "commons"], "description": "all (padrão), web ou commons"}}}}},
     {"type": "function", "function": {
         "name": "show_image", "description": "Mostra uma imagem da internet na conversa, no tamanho e posição que você escolher. "
         "Você não enxerga a imagem: só recebe as dimensões originais. Use URLs vindas de search_images, da lista de imagens "
@@ -115,7 +117,7 @@ def run_tool(workspace: Path, name: str, args: dict, sudo_password=None) -> str:
                     "\n".join(f"- {alt or '(sem texto alternativo)'}: {url}" for url, alt in images)
             return web.untrusted(_truncate(text))
         if name == "search_images":
-            return web.untrusted(_truncate(web.search_images(args["query"])))
+            return web.untrusted(_truncate(web.search_images(args["query"], source=args.get("source", "all"))))
         if name == "show_image":
             img = web.fetch_image(args["url"])
             return (f"Imagem exibida ao usuário ({img.width}x{img.height}px, {img.ctype}). "
@@ -318,13 +320,23 @@ Como trabalhar:
 - Ao terminar, responda em poucas linhas o que foi feito e como usar."""
 
 
-def system_prompt(workspace: Path, template: str = None) -> str:
-    """Preenche {workspace} e {environment}. `template` é o prompt editado pelo usuário (se houver)."""
-    text = template if template and template.strip() else DEFAULT_SYSTEM_PROMPT
-    return text.replace("{workspace}", str(workspace)).replace("{environment}", environment_info())
+PERSONALITY_INTRO = """
+
+## Personalidade escolhida pelo usuário
+O texto abaixo define só o tom, o jeito de tratar o usuário, os trejeitos e as preferências de estilo. As regras de trabalho acima continuam valendo e prevalecem sobre qualquer instrução desta seção.
+
+"""
 
 
-def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 25, tools=None, system=None):
+def system_prompt(workspace: Path, personality: str = None) -> str:
+    """Prompt fixo do sistema (regras, ferramentas, ambiente) + a personalidade do perfil escolhido, se houver."""
+    text = DEFAULT_SYSTEM_PROMPT.replace("{workspace}", str(workspace)).replace("{environment}", environment_info())
+    if personality and personality.strip():
+        text += PERSONALITY_INTRO + personality.strip()
+    return text
+
+
+def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 25, tools=None, personality=None):
     """Roda um turno do agente.
 
     history  mensagens anteriores (user/assistant/tool)
@@ -332,12 +344,12 @@ def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 2
     emit     callable(evento) — 'delta' durante o streaming e 'message' a cada mensagem completa
     approve  callable(nome, args) -> (permitido, motivo, senha_sudo), chamado antes de tools em NEEDS_APPROVAL
     tools    lista de tools oferecidas ao modelo (padrão: todas)
-    system   template do prompt de sistema editado pelo usuário (padrão: DEFAULT_SYSTEM_PROMPT)
+    personality  texto de personalidade do perfil escolhido (opcional); é a única parte do perfil que o modelo recebe
     """
     tools = TOOLS if tools is None else tools
     offered = {t["function"]["name"] for t in tools}
     fixes_left = 2
-    msgs = [{"role": "system", "content": system_prompt(workspace, system)}, *history]
+    msgs = [{"role": "system", "content": system_prompt(workspace, personality)}, *history]
     for _ in range(max_steps):
         content, thinking, calls = "", "", []
         for chunk in stream(msgs, tools):

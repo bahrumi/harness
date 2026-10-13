@@ -25,12 +25,25 @@
   .avatar { width:var(--av); height:var(--av); border-radius:50%; flex:none; overflow:hidden; display:flex; align-items:center; justify-content:center;
             background-color:var(--accent); background-image:var(--ai-avatar, none); background-size:cover; background-position:center;
             color:#fff; font-size:15px; font-weight:700; border:1px solid var(--border); }
-  :root.has-avatar .avatar { color:transparent; font-size:0; }
+  :root.has-avatar .chat-row .avatar, :root.has-avatar #headerAvatar, .avatar.has-img { color:transparent; font-size:0; }
+  #headerAvatar { width:40px; height:40px; font-size:13px; }
+  .avatar.sm { width:38px; height:38px; font-size:13px; }
+  select#profileSel { font:inherit; color:var(--text); background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:6px 8px; max-width:150px; }
+  .prof-item { display:flex; align-items:center; gap:10px; padding:8px 10px; border:1px solid var(--border); border-radius:10px; margin-bottom:8px; }
+  .prof-item.active { border-color:var(--accent); }
+  .prof-item .name { flex:1; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .prof-item .tag { font-size:12px; color:var(--accent); }
+  .field { margin:10px 0; } .field > label { display:block; font-size:13px; color:var(--muted); margin-bottom:4px; }
+  .txt { width:100%; font:inherit; color:var(--text); background:var(--bg); border:1px solid var(--border); border-radius:8px; padding:8px 10px; outline:none; }
+  .txt:focus, #profPers:focus { border-color:var(--accent); }
+  .txt:disabled { opacity:.7; }
+  .photo-row { display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
+  #profPers { height:30vh; min-height:140px; resize:vertical; }
+  #profMsg { min-height:1.2em; color:var(--muted); }
+  .path { font:12px ui-monospace, Menlo, Consolas, monospace; word-break:break-all; }
   .chat-row { display:flex; gap:10px; align-items:flex-start; align-self:flex-start; max-width:92%; min-width:0; }
   .chat-row > .msg { align-self:auto; max-width:calc(100% - var(--av) - 10px); min-width:0; }
   .msg.error, details.tool { margin-left:calc(var(--av) + 10px); }
-  button.avatar-btn { padding:0; border-radius:50%; line-height:0; }
-  button.avatar-btn .avatar { width:40px; height:40px; font-size:13px; }
   .avatar.big { width:128px; height:128px; font-size:32px; }
   #avatarEditor canvas { display:block; margin:6px auto 10px; border-radius:12px; touch-action:none; cursor:grab; background:#222; max-width:100%; }
   #avatarEditor canvas.dragging { cursor:grabbing; }
@@ -38,7 +51,6 @@
   .crop-controls input[type=range] { flex:1; accent-color:var(--accent); }
   #avatarEditor .hint { text-align:center; }
   .avatar-preview { display:flex; justify-content:center; margin:6px 0 10px; }
-  #avatarMsg { min-height:1.2em; }
   .md > :first-child { margin-top:0; } .md > :last-child { margin-bottom:0; }
   .md p, .md ul, .md ol, .md pre, .md table, .md blockquote { margin:0 0 .7em; }
   .md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin:.9em 0 .4em; line-height:1.3; }
@@ -108,10 +120,11 @@
 </head>
 <body>
 <header>
-  <button id="avatarBtn" class="avatar-btn" title="Foto de perfil da IA"><span class="avatar">IA</span></button>
+  <span class="avatar" id="headerAvatar">IA</span>
   <h1>Harness Agent</h1>
   <span class="model" id="model"></span>
-  <button id="promptBtn" title="Editar o prompt de sistema enviado ao modelo antes das suas mensagens">Prompt</button>
+  <select id="profileSel" title="Perfil do modelo: define a foto e a personalidade"></select>
+  <button id="profBtn" title="Criar e editar perfis (foto + personalidade)">Perfis…</button>
   <label class="bypass" title="Um segundo Qwen, sem o contexto da conversa, valida cada comando. Se ele tiver dúvida, pergunta a você."><input type="checkbox" id="bypass"> Modo bypass</label>
   <button id="clear" title="Apaga a conversa e o contexto">Nova conversa</button>
 </header>
@@ -123,22 +136,48 @@
   </div>
 </form>
 
-<dialog id="avatarDlg">
-  <h2>Foto de perfil da IA</h2>
-  <div id="avatarView">
-    <p>Aparece ao lado das mensagens da IA. Depois de escolher a imagem você ajusta posição e zoom. Fica guardada só neste navegador. Por enquanto, o usuário fica sem foto.</p>
-    <div class="avatar-preview"><span class="avatar big">IA</span></div>
-    <p id="avatarMsg"></p>
-    <input type="file" id="avatarFile" accept="image/*" hidden>
+<dialog id="profDlg">
+  <div id="profList">
+    <h2>Perfis do modelo</h2>
+    <p>Cada perfil é uma pasta com dois arquivos independentes: a <b>foto</b> (só aparece na interface) e o <code>personality.md</code> (o único texto que o modelo recebe, sobre como tratar você, trejeitos e preferências). As regras de trabalho do agente são fixas e não fazem parte do perfil. Pasta: <span class="path" id="profDir"></span></p>
+    <div id="profItems"></div>
     <div class="row">
-      <button id="avatarPick" type="button" class="primary">Escolher imagem…</button>
-      <button id="avatarEdit" type="button">Ajustar foto</button>
-      <button id="avatarRemove" type="button">Remover foto</button>
+      <button id="profNew" type="button" class="primary">Novo perfil</button>
       <span class="spacer"></span>
-      <button id="avatarClose" type="button">Fechar</button>
+      <button id="profClose" type="button">Fechar</button>
     </div>
   </div>
+
+  <div id="profEdit" hidden>
+    <h2 id="profTitle">Novo perfil</h2>
+    <div class="field">
+      <label for="profName">Nome (vira o nome da pasta e não muda depois)</label>
+      <input id="profName" class="txt" maxlength="40" autocomplete="off" placeholder="Ex.: Luna">
+    </div>
+    <div class="field">
+      <label>Foto (opcional)</label>
+      <div class="photo-row">
+        <span class="avatar big" id="profAvatar">IA</span>
+        <input type="file" id="avatarFile" accept="image/*" hidden>
+        <button id="avatarPick" type="button">Escolher foto…</button>
+        <button id="avatarEdit" type="button">Ajustar foto</button>
+        <button id="avatarRemove" type="button">Remover foto</button>
+      </div>
+    </div>
+    <div class="field">
+      <label for="profPers">Personalidade (<code>personality.md</code>)</label>
+      <textarea id="profPers" spellcheck="false" placeholder="Exemplo:&#10;Você é a Luna, uma assistente curiosa e bem-humorada.&#10;- Trate o usuário pelo nome (Milan) e fale em português do Brasil.&#10;- Respostas curtas e diretas; emojis com moderação.&#10;- Prefira exemplos práticos a teoria.&#10;- Se eu estiver errado, diga com gentileza, mas diga."></textarea>
+    </div>
+    <p id="profMsg"></p>
+    <div class="row">
+      <button id="profCancel" type="button">Cancelar</button>
+      <span class="spacer"></span>
+      <button id="profSave" type="button" class="primary">Salvar perfil</button>
+    </div>
+  </div>
+
   <div id="avatarEditor" hidden>
+    <h2>Ajustar foto</h2>
     <canvas id="cropCanvas"></canvas>
     <div class="crop-controls">
       <button id="cropLeft" type="button" title="Girar 90° à esquerda">↺</button>
@@ -150,20 +189,8 @@
     <div class="row">
       <button id="cropCancel" type="button">Cancelar</button>
       <span class="spacer"></span>
-      <button id="cropSave" type="button" class="primary">Salvar foto</button>
+      <button id="cropSave" type="button" class="primary">Usar esta foto</button>
     </div>
-  </div>
-</dialog>
-
-<dialog id="promptDlg">
-  <h2>Prompt de sistema</h2>
-  <p>Enviado ao modelo antes das suas mensagens. Vale a partir da próxima mensagem. Mantenha <code>{workspace}</code> e <code>{environment}</code> para o sistema preencher a pasta de trabalho e os dados da sua máquina (distro, gerenciador de pacotes).</p>
-  <textarea id="promptText" spellcheck="false"></textarea>
-  <div class="row">
-    <button id="promptReset" type="button">Restaurar padrão</button>
-    <span class="spacer"></span>
-    <button id="promptCancel" type="button">Cancelar</button>
-    <button id="promptSave" type="button" class="primary">Salvar</button>
   </div>
 </dialog>
 
@@ -175,16 +202,48 @@ const msgsEl = $("msgs"), logEl = $("log"), input = $("input"), sendBtn = $("sen
 let model = "";
 let history = load();           // [{role, content}] — é isso que dá contexto ao modelo
 let controller = null;
-const AKEY = "harness-ai-avatar", SKEY = "harness-ai-avatar-src";   // recorte final (192px) e original reduzido, para reeditar
-const AVATAR_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+\/=]+$/;
+// ---- perfis: foto (só para a interface) + personality.md (único texto que o modelo recebe). Tudo vive em profiles/ no servidor.
+const enc = encodeURIComponent;
+const PROFKEY = "harness-profile";
 const lsGet = k => { try { return localStorage.getItem(k) || ""; } catch { return ""; } };
-function applyAvatar() {
-  const v = lsGet(AKEY), root = document.documentElement;
-  if (AVATAR_RE.test(v)) { root.style.setProperty("--ai-avatar", `url("${v}")`); root.classList.add("has-avatar"); }
-  else { root.style.removeProperty("--ai-avatar"); root.classList.remove("has-avatar"); }
-  $("avatarEdit").hidden = !AVATAR_RE.test(v);
-  $("avatarRemove").hidden = !AVATAR_RE.test(v);
+let profiles = [], activeId = lsGet(PROFKEY);
+const profUrl = (id, what, v) => `/api/profiles/${enc(id)}/${what}?v=${v || 0}`;
+const activeProfile = () => profiles.find(p => p.id === activeId);
+const initialOf = name => name ? [...name][0].toUpperCase() : "IA";
+
+async function api(method, path, body) {
+  const r = await fetch(path, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
+  let j = {};
+  try { j = await r.json(); } catch {}
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
 }
+function paintAvatar(el, url) {                      // foto num elemento específico (lista, prévia do editor)
+  el.style.backgroundImage = url ? `url("${url}")` : "none";
+  el.classList.toggle("has-img", !!url);
+}
+function applyActive() {                             // foto e inicial do perfil ativo nas mensagens e no topo
+  const p = activeProfile(), root = document.documentElement;
+  if (p && p.avatar) { root.style.setProperty("--ai-avatar", `url("${profUrl(p.id, "avatar", p.v)}")`); root.classList.add("has-avatar"); }
+  else { root.style.removeProperty("--ai-avatar"); root.classList.remove("has-avatar"); }
+  document.querySelectorAll(".chat-row .avatar, #headerAvatar").forEach(a => { a.textContent = initialOf(p && p.name); });
+  const sel = $("profileSel");
+  sel.textContent = "";
+  sel.append(new Option("Sem perfil", ""));
+  profiles.forEach(x => sel.append(new Option(x.name, x.id)));
+  sel.value = p ? p.id : "";
+}
+function setActive(id) {
+  activeId = id;
+  try { localStorage.setItem(PROFKEY, id); } catch {}
+  applyActive();
+}
+async function loadProfiles() {
+  try { profiles = (await api("GET", "/api/profiles")).profiles; } catch { profiles = []; }
+  if (!activeProfile()) activeId = "";
+  applyActive();
+}
+$("profileSel").addEventListener("change", e => setActive(e.target.value));
 
 // ---- editor de recorte: arrastar, zoom (controle ou rodinha), girar
 const VIEW = 260, CIRCLE = 236, OUT = 192;        // tela do editor, diâmetro do círculo, tamanho final
@@ -240,41 +299,101 @@ async function loadImage(url) {
   if (!img.naturalWidth || !img.naturalHeight) throw new Error("sem dimensões");
   return img;
 }
+
+const panes = { list: $("profList"), edit: $("profEdit"), crop: $("avatarEditor") };
+const showPane = n => Object.entries(panes).forEach(([k, e]) => { e.hidden = k !== n; });
+let draft = null;   // perfil em edição: avatar/original undefined = não mexer, null = remover, string = nova imagem (data URL)
+
+const hasDraftAvatar = () => typeof draft.avatar === "string" || (draft.avatar === undefined && draft.hasAvatar);
+function renderDraftAvatar() {
+  let url = null;
+  if (typeof draft.avatar === "string") url = draft.avatar;
+  else if (draft.avatar === undefined && draft.hasAvatar) url = profUrl(draft.id, "avatar", draft.v);
+  paintAvatar($("profAvatar"), url);
+  $("profAvatar").textContent = initialOf($("profName").value.trim() || draft.name);
+  $("avatarEdit").hidden = $("avatarRemove").hidden = !hasDraftAvatar();
+}
+function openEdit() {
+  $("profTitle").textContent = draft.id === null ? "Novo perfil" : `Editar perfil: ${draft.id}`;
+  $("profName").value = draft.name; $("profName").disabled = draft.id !== null;
+  $("profPers").value = draft.personality;
+  $("profMsg").textContent = "";
+  renderDraftAvatar();
+  showPane("edit");
+}
+function renderList() {
+  const box = $("profItems");
+  box.textContent = "";
+  if (!profiles.length) { const e = document.createElement("p"); e.textContent = "Nenhum perfil ainda. Sem perfil, o modelo usa só as regras padrão."; box.append(e); }
+  profiles.forEach(p => {
+    const row = document.createElement("div"), av = document.createElement("span"), name = document.createElement("span");
+    row.className = "prof-item" + (p.id === activeId ? " active" : "");
+    av.className = "avatar sm"; av.textContent = initialOf(p.name); paintAvatar(av, p.avatar ? profUrl(p.id, "avatar", p.v) : null);
+    name.className = "name"; name.textContent = p.name;
+    row.append(av, name);
+    const btn = (txt, fn) => { const b = document.createElement("button"); b.type = "button"; b.textContent = txt; b.onclick = fn; row.append(b); };
+    if (p.id === activeId) { const t = document.createElement("span"); t.className = "tag"; t.textContent = "em uso"; row.append(t); }
+    else btn("Usar", () => { setActive(p.id); renderList(); });
+    btn("Editar", async () => {
+      try { const d = await api("GET", `/api/profiles/${enc(p.id)}`); draft = { id: d.id, name: d.name, personality: d.personality, avatar: undefined, original: undefined, hasAvatar: d.avatar, hasOriginal: d.original, v: d.v }; openEdit(); }
+      catch (e) { alert(e.message); }
+    });
+    btn("Excluir", async () => {
+      if (!confirm(`Excluir o perfil "${p.name}"? Isso apaga a pasta com a foto e a personalidade.`)) return;
+      try { await api("DELETE", `/api/profiles/${enc(p.id)}`); } catch (e) { alert(e.message); return; }
+      await loadProfiles(); renderList();
+    });
+    box.append(row);
+  });
+}
+
+// ---- foto: escolher -> editor de recorte -> volta para a edição do perfil
 function openEditor(canvas, keepType) {
   Object.assign(crop, { src: canvas, zoom: 1, rot: 0, ox: 0, oy: 0, keep: keepType });
-  $("avatarView").hidden = true; $("avatarEditor").hidden = false;
+  showPane("crop");
   cropDraw();
 }
-function closeEditor(msg = "") {
-  $("avatarEditor").hidden = true; $("avatarView").hidden = false;
-  $("avatarMsg").textContent = msg;
-  crop.src = null;
-}
 async function pickAvatar(file) {
-  $("avatarMsg").textContent = "";
+  $("profMsg").textContent = "";
   if (!file) return;
   const url = URL.createObjectURL(file);
   try {
     const img = await loadImage(url);
     openEditor(toCanvas(img), /jpeg/.test(file.type) ? "image/jpeg" : "image/png");
-  } catch { $("avatarMsg").textContent = "Não consegui ler essa imagem. Tente um PNG, JPEG, GIF ou WebP."; }
+  } catch { $("profMsg").textContent = "Não consegui ler essa imagem. Tente um PNG, JPEG, GIF ou WebP."; }
   finally { URL.revokeObjectURL(url); }
 }
-async function editAvatar() {
-  const url = AVATAR_RE.test(lsGet(SKEY)) ? lsGet(SKEY) : lsGet(AKEY);     // sem o original, edita o recorte atual
+async function editAvatar() {                        // reabre o original (se houver) para mudar posição/zoom sem reenviar o arquivo
+  let url = null;
+  if (typeof draft.original === "string") url = draft.original;
+  else if (draft.original === undefined && draft.hasOriginal) url = profUrl(draft.id, "original", draft.v);
+  else if (typeof draft.avatar === "string") url = draft.avatar;
+  else if (draft.avatar === undefined && draft.hasAvatar) url = profUrl(draft.id, "avatar", draft.v);
+  if (!url) return;
   try { openEditor(toCanvas(await loadImage(url)), url.startsWith("data:image/jpeg") ? "image/jpeg" : "image/png"); }
-  catch { $("avatarMsg").textContent = "Não consegui abrir a foto atual."; }
+  catch { $("profMsg").textContent = "Não consegui abrir a foto atual."; }
 }
-function saveAvatar() {
-  try {
-    localStorage.setItem(AKEY, cropExport());
-    let src = "";
-    try { src = crop.src.toDataURL(crop.keep, 0.9); } catch {}
-    try { if (src && src.length < 1_500_000) localStorage.setItem(SKEY, src); else localStorage.removeItem(SKEY); }
-    catch { try { localStorage.removeItem(SKEY); } catch {} }
-  } catch { return closeEditor("Não deu para salvar a foto (armazenamento cheio ou bloqueado)."); }
-  applyAvatar();
-  closeEditor("Foto atualizada.");
+function useCrop() {
+  draft.avatar = cropExport();
+  let src = "";
+  try { src = crop.src.toDataURL(crop.keep, 0.9); } catch {}
+  draft.original = src && src.length < 1_500_000 ? src : null;   // grande demais: sem original (null remove o antigo)
+  crop.src = null;
+  renderDraftAvatar();
+  showPane("edit");
+}
+async function saveProfile() {
+  const name = draft.id !== null ? draft.id : $("profName").value.trim();
+  if (!name) { $("profMsg").textContent = "Dê um nome ao perfil."; return; }
+  const body = { personality: $("profPers").value };
+  if (draft.avatar !== undefined) body.avatar = draft.avatar;
+  if (draft.original !== undefined) body.avatar_original = draft.original;
+  try { await api("PUT", `/api/profiles/${enc(name)}`, body); }
+  catch (e) { $("profMsg").textContent = e.message; return; }
+  const isNew = draft.id === null;
+  await loadProfiles();
+  if (isNew) setActive(name.trim());
+  renderList(); showPane("list");
 }
 
 let drag = null;
@@ -295,33 +414,36 @@ $("cropZoom").addEventListener("input", e => { crop.zoom = parseFloat(e.target.v
 $("cropLeft").addEventListener("click", () => { crop.rot = (crop.rot + 270) % 360; crop.ox = crop.oy = 0; cropDraw(); });
 $("cropRight").addEventListener("click", () => { crop.rot = (crop.rot + 90) % 360; crop.ox = crop.oy = 0; cropDraw(); });
 $("cropReset").addEventListener("click", () => { Object.assign(crop, { zoom: 1, rot: 0, ox: 0, oy: 0 }); cropDraw(); });
-$("cropCancel").addEventListener("click", () => closeEditor());
-$("cropSave").addEventListener("click", saveAvatar);
 
-$("avatarBtn").addEventListener("click", () => { closeEditor(); $("avatarDlg").showModal(); });
-$("avatarDlg").addEventListener("close", () => closeEditor());
+$("cropCancel").addEventListener("click", () => { crop.src = null; showPane("edit"); });
+$("cropSave").addEventListener("click", useCrop);
+$("profName").addEventListener("input", renderDraftAvatar);
 $("avatarPick").addEventListener("click", () => $("avatarFile").click());
 $("avatarFile").addEventListener("change", e => { pickAvatar(e.target.files[0]); e.target.value = ""; });
 $("avatarEdit").addEventListener("click", editAvatar);
-$("avatarRemove").addEventListener("click", () => { try { localStorage.removeItem(AKEY); localStorage.removeItem(SKEY); } catch {} applyAvatar(); $("avatarMsg").textContent = "Foto removida."; });
-$("avatarClose").addEventListener("click", () => $("avatarDlg").close());
-applyAvatar();
+$("avatarRemove").addEventListener("click", () => { draft.avatar = null; draft.original = null; renderDraftAvatar(); });
+$("profNew").addEventListener("click", () => { draft = { id: null, name: "", personality: "", avatar: undefined, original: undefined, hasAvatar: false, hasOriginal: false, v: 0 }; openEdit(); $("profName").focus(); });
+$("profCancel").addEventListener("click", () => showPane("list"));
+$("profSave").addEventListener("click", saveProfile);
+$("profClose").addEventListener("click", () => $("profDlg").close());
+$("profBtn").addEventListener("click", async () => { await loadProfiles(); renderList(); showPane("list"); $("profDlg").showModal(); });
+$("profDlg").addEventListener("close", () => { crop.src = null; showPane("list"); });
 
-const PKEY = "harness-system-prompt";
-let defaultPrompt = "";
-const customPrompt = () => { try { return localStorage.getItem(PKEY) || ""; } catch { return ""; } };
-function markPrompt() { $("promptBtn").textContent = customPrompt() ? "Prompt •" : "Prompt"; }
-$("promptBtn").addEventListener("click", () => { $("promptText").value = customPrompt() || defaultPrompt; $("promptDlg").showModal(); });
-$("promptCancel").addEventListener("click", () => $("promptDlg").close());
-$("promptReset").addEventListener("click", () => { $("promptText").value = defaultPrompt; });
-$("promptSave").addEventListener("click", () => {
-  const v = $("promptText").value;
-  try {
-    // igual ao padrão (ou vazio) = sem personalização, para continuar recebendo melhorias do padrão
-    if (!v.trim() || v.trim() === defaultPrompt.trim()) localStorage.removeItem(PKEY); else localStorage.setItem(PKEY, v);
-  } catch {}
-  markPrompt(); $("promptDlg").close(); input.focus();
-});
+// Migração única: a foto antiga ficava no localStorage; vira o perfil "Assistente". O editor do prompt inteiro foi removido.
+(async function init() {
+  await loadProfiles();
+  const old = lsGet("harness-ai-avatar"), oldSrc = lsGet("harness-ai-avatar-src");
+  if (old && !profiles.length) {
+    try {
+      const body = { personality: "", avatar: old };
+      if (oldSrc) body.avatar_original = oldSrc;
+      await api("PUT", "/api/profiles/Assistente", body);
+      await loadProfiles();
+      setActive("Assistente");
+    } catch {}
+  }
+  try { ["harness-ai-avatar", "harness-ai-avatar-src", "harness-system-prompt"].forEach(k => localStorage.removeItem(k)); } catch {}
+})();
 const bypassEl = $("bypass");
 try { bypassEl.checked = localStorage.getItem("harness-bypass") === "1"; } catch {}
 bypassEl.addEventListener("change", () => { try { localStorage.setItem("harness-bypass", bypassEl.checked ? "1" : "0"); } catch {} });
@@ -375,7 +497,7 @@ function addMsg(role, content = "") {
   row.className = "chat-row";
   const av = document.createElement("span");
   av.className = "avatar";
-  av.textContent = "IA";
+  av.textContent = initialOf(activeProfile() && activeProfile().name);
   row.append(av, el);
   msgsEl.append(row);
   render(el, content);   // de novo, agora que o balão está na linha (para marcar .wide)
@@ -586,7 +708,7 @@ async function send(text) {
     const res = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model, messages: history, bypass: bypassEl.checked, system_prompt: customPrompt() }),
+      body: JSON.stringify({ model, messages: history, bypass: bypassEl.checked, profile: activeId }),
       signal: controller.signal,
     });
     if (!res.ok) throw new Error(res.statusText);
@@ -636,7 +758,7 @@ $("clear").addEventListener("click", () => {
   history = []; save(); redraw(); input.focus();
 });
 
-fetch("/api/config").then(r => r.json()).then(c => { model = c.model; defaultPrompt = c.system_prompt || ""; $("model").textContent = c.model; markPrompt(); }).catch(() => {});
+fetch("/api/config").then(r => r.json()).then(c => { model = c.model; $("model").textContent = c.model; $("profDir").textContent = c.profiles_dir || ""; }).catch(() => {});
 redraw();
 </script>
 </body>
