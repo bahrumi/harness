@@ -6,7 +6,7 @@ Status: ✅ feito · 🔄 em andamento · ⏳ pendente
 
 | # | Etapa | Status |
 |---|---|---|
-| E1 | Autoria das ações + infraestrutura de testes e2e | 🔄 |
+| E1 | Autoria das ações + infraestrutura de testes e2e | ✅ |
 | E2 | Sessões no servidor (histórico e pasta por sessão) | ⏳ |
 | E3 | Sessões na interface (barra lateral) | ⏳ |
 | E4 | AGENTS.md (memória do projeto, por pasta) | ⏳ |

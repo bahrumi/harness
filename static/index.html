@@ -550,9 +550,9 @@ try { showResearchEl.checked = localStorage.getItem("harness-show-research") ===
 const syncResearch = () => document.body.classList.toggle("show-research", showResearchEl.checked);
 showResearchEl.addEventListener("change", () => { syncResearch(); try { localStorage.setItem("harness-show-research", showResearchEl.checked ? "1" : "0"); } catch {} });
 syncResearch();
-const RESEARCH = new Set(["web_search", "fetch_url", "search_images", "show_image", "check_images"]);   // atividade de pesquisa: oculta
+const RESEARCH = new Set(["web_search", "fetch_url", "search_images", "show_image", "check_images", "system_note"]);   // atividade de pesquisa: oculta
 function researchStatus(calls) {                  // linha passageira enquanto o modelo pesquisa
-  const c = (calls || []).find(x => RESEARCH.has(x.function?.name));
+  const c = (calls || []).find(x => RESEARCH.has(x.function?.name) && x.function.name !== "system_note");
   if (!c) return "";
   const a = c.function.arguments || {}, name = c.function.name;
   if (name === "web_search") return `🔎 Pesquisando: ${a.query || ""}`;

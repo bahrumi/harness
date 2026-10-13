@@ -186,3 +186,108 @@ class RunTurnContextTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AttributionTests(unittest.TestCase):
+    def test_tool_results_get_an_authorship_line_in_a_copy_only(self):
+        msgs = turn("x", [(call("run_command", command="g++ a.cpp -o a"), "[exit 1]\nerro"), (call("list_dir"), "a.cpp")], "fim")
+        before = json.dumps(msgs)
+        out = context.attribute_tool_results(msgs)
+        self.assertEqual(json.dumps(msgs), before)                       # entrada intacta
+        tools = [m["content"] for m in out if m["role"] == "tool"]
+        self.assertEqual(tools[0], "[Resultado da ferramenta run_command que VOCÊ (o assistente) executou: g++ a.cpp -o a]\n[exit 1]\nerro")
+        self.assertEqual(tools[1], "[Resultado da ferramenta list_dir que VOCÊ (o assistente) executou]\na.cpp")
+        self.assertEqual([m for m in out if m["role"] != "tool"], [m for m in msgs if m["role"] != "tool"])
+
+    def test_turns_without_tools_are_untouched_and_pure_result_still_classifies(self):
+        plain = turn("oi", [], "olá")
+        self.assertEqual(context.attribute_tool_results(plain), plain)
+        out = context.attribute_tool_results(turn("x", [(call("run_command", command="false"), "[exit 1]\nboom")], ""))
+        self.assertEqual(context.action_outcome(out[-1]["content"].split("\n", 1)[1]), (False, "exit 1: boom"))
+
+    def test_synthetic_calls_are_not_attributed(self):
+        msgs = turn("x", [(call("system_note"), "Lembrete do sistema: ...")], "")
+        self.assertEqual(context.attribute_tool_results(msgs), msgs)
+
+    def test_run_turn_sends_attributed_results_but_emits_pure_ones(self):
+        steps = [{"message": {"tool_calls": [call("run_command", command="false")]}}, {"message": {"content": "ok"}}]
+        sent, events = [], []
+        it = iter(steps)
+
+        def stream(msgs, tools):
+            sent.append([dict(m) for m in msgs])
+            return iter([next(it)])
+        with tempfile.TemporaryDirectory() as d:
+            agent.run_turn([{"role": "user", "content": "x"}], stream, events.append, lambda n, a: (True, "", None), Path(d))
+        sent_tool = [m for m in sent[1] if m["role"] == "tool"][0]["content"]
+        self.assertTrue(sent_tool.startswith("[Resultado da ferramenta run_command que VOCÊ (o assistente) executou: false]\n[exit 1]"))
+        emitted = [e["message"] for e in events if e["type"] == "message" and e["message"]["role"] == "tool"][0]["content"]
+        self.assertTrue(emitted.startswith("[exit 1]"))
+        self.assertIn("VOCÊ", agent.DEFAULT_SYSTEM_PROMPT)
+
+
+class SyntheticActionsTests(unittest.TestCase):
+    def test_system_note_and_check_images_are_invisible_in_summaries_and_state(self):
+        steps = [(call("run_command", command="false"), "[exit 1]\nboom"),
+                 (call("check_images", urls=["u"]), "Erro: estas imagens não carregam"),
+                 (call("system_note"), agent.GIVE_BACK_NUDGE)]
+        hist = turn("a", steps, "fim") + turn("b", steps, "")[:1]
+        compact = context.compact_history(hist)
+        text = json.dumps(compact, ensure_ascii=False)
+        self.assertIn("run_command false ✗", text)
+        self.assertNotIn("system_note", text)
+        self.assertNotIn("check_images", text)
+        state = context.state_block(turn("b", steps, ""))
+        self.assertIn("1. run_command false", state)
+        self.assertNotIn("system_note", state)
+        self.assertNotIn("check_images", state)
+        self.assertEqual(len(context._collect_actions(turn("b", steps, ""))), 1)
+
+
+BASH_BACK = "Rode isto:\n```bash\ng++ a.cpp -o a\n```"
+
+
+class GiveBackNudgeTests(unittest.TestCase):
+    def run_it(self, history, replies):
+        it, sent, events = iter(replies), [], []
+
+        def stream(msgs, tools):
+            sent.append([dict(m) for m in msgs])
+            return iter([next(it)])
+        with tempfile.TemporaryDirectory() as d:
+            agent.run_turn(history, stream, events.append, lambda n, a: (True, "", None), Path(d))
+        return sent, [e["message"] for e in events if e["type"] == "message"]
+
+    FAIL = {"message": {"tool_calls": [call("run_command", command="exit 3")]}}
+
+    def test_heuristic(self):
+        for yes in (BASH_BACK, "```sh\nls\n```", "```\nsudo apt install x\n```", "```\n$ ls\n```", "Tente rodar de novo", "Execute o comando abaixo",
+                    "Digite no terminal: ls", "você pode rodar isso"):
+            self.assertTrue(agent.gives_work_back(yes), yes)
+        for no in ("Pronto, compilei.", "```python\nprint(1)\n```", "```\nolá mundo\n```", "```cpp\nint main(){}\n```"):
+            self.assertFalse(agent.gives_work_back(no), no)
+
+    def test_nudges_once_after_a_failure_and_continues(self):
+        sent, msgs = self.run_it([{"role": "user", "content": "compile"}],
+                                 [self.FAIL, {"message": {"content": BASH_BACK}}, {"message": {"content": BASH_BACK}}])
+        roles = [(m["role"], (m.get("tool_calls") or [{}])[0].get("function", {}).get("name") or m.get("tool_name")) for m in msgs]
+        self.assertEqual([r for r in roles if r[1] == "system_note"], [("assistant", "system_note"), ("tool", "system_note")])
+        self.assertEqual(len(sent), 3)                                   # só 1 empurrão: a 3ª resposta encerra
+        self.assertTrue(msgs[-2]["content"].startswith("Lembrete do sistema:") or msgs[-3]["content"].startswith("Lembrete do sistema:"))
+        self.assertEqual(msgs[-1]["content"], BASH_BACK)
+
+    def test_no_nudge_without_a_failure(self):
+        ok = {"message": {"tool_calls": [call("run_command", command="true")]}}
+        sent, msgs = self.run_it([{"role": "user", "content": "x"}], [ok, {"message": {"content": BASH_BACK}}])
+        self.assertEqual(len(sent), 2)
+        self.assertNotIn("system_note", json.dumps(msgs))
+
+    def test_failure_in_a_previous_request_does_not_count(self):
+        hist = turn("antes", [(call("run_command", command="false"), "[exit 1]\nx")], "feito") + [{"role": "user", "content": "e agora?"}]
+        sent, _ = self.run_it(hist, [{"message": {"content": BASH_BACK}}])
+        self.assertEqual(len(sent), 1)
+
+    def test_no_nudge_when_the_answer_does_not_give_work_back(self):
+        sent, msgs = self.run_it([{"role": "user", "content": "x"}], [self.FAIL, {"message": {"content": "Não consegui, o arquivo não existe."}}])
+        self.assertEqual(len(sent), 2)
+        self.assertNotIn("system_note", json.dumps(msgs))

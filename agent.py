@@ -12,7 +12,7 @@ import urllib.parse
 from pathlib import Path
 
 import web
-from context import compact_history, estimate_tokens, fit_context, state_block
+from context import _collect_actions, _last_user, attribute_tool_results, compact_history, estimate_tokens, fit_context, state_block
 from concurrent.futures import ThreadPoolExecutor
 
 MAX_OUTPUT = 8000
@@ -348,6 +348,7 @@ Como trabalhar:
 - Faça você mesmo. Nunca devolva uma lista de comandos para o usuário rodar: rode-os com run_command.
 - Use as ferramentas pelo mecanismo de tool call; nunca escreva uma chamada como texto (`<image>`, `<tool_call>`, JSON solto): texto não executa nada.
 - Chame UMA ferramenta por vez e leia o resultado antes da próxima: nunca emita compilar + executar na mesma resposta, nem encadeie com `;`. Programas compilados seguem este fluxo: escrever o código → compilar → se der erro, ler as mensagens, corrigir o arquivo e compilar de novo → só com a compilação bem-sucedida (exit 0) executar/testar.
+- Os resultados das ferramentas são de ações que VOCÊ executou, não do usuário. Se algo falhou, o erro é do comando que você escreveu: leia, corrija e rode de novo. Nunca diga que o usuário errou o comando e nunca devolva comandos para ele rodar.
 - Se um comando falhar, leia o erro, descubra a causa e tente de novo com a correção. Só pare quando a tarefa estiver concluída e verificada, ou quando realmente precisar de algo que só o usuário pode dar.
 - Para instalar algo, use o gerenciador de pacotes acima, sem prompts interativos. Comandos com sudo são permitidos: o usuário digita a senha na interface ao aprovar; nunca peça a senha no chat.
 - Programas que ficam abertos (janelas, servidores) travam a ferramenta: rode com `timeout 5 ./programa` só para verificar que iniciam, ou em segundo plano com a saída redirecionada (`nohup ./programa >/dev/null 2>&1 &`; sem o redirecionamento a ferramenta trava), e diga ao usuário como abri-los de verdade.
@@ -422,6 +423,26 @@ def system_prompt(workspace: Path, personality: str = None, now=None, template: 
     return text
 
 
+GIVE_BACK_NUDGE = ("Lembrete do sistema: você parou e devolveu um comando para o usuário rodar. Os comandos são executados "
+                   "por você: rode-o você mesmo com run_command (ou corrija o que falhou), ou explique por que não pode.")
+SHELL_FENCE_RE = re.compile(r"```[ \t]*(\w*)[^\n]*\n(.*?)```", re.S)
+SHELL_LANGS = {"bash", "sh", "shell", "zsh", "console"}
+COMMAND_LINE_RE = re.compile(r"^\s*(\$ |sudo |g\+\+|gcc|make\b|python|pip|npm|cd )")
+ASK_USER_RE = re.compile(r"rode o comando|execute o comando|voc[êe] pode rodar|tente rodar|digite no terminal", re.I)
+
+
+def gives_work_back(text: str) -> bool:
+    """A resposta final devolve trabalho ao usuário: bloco de shell, linhas que parecem comando ou um pedido para rodar algo."""
+    if ASK_USER_RE.search(text):
+        return True
+    for lang, body in SHELL_FENCE_RE.findall(text):
+        if lang.lower() in SHELL_LANGS:
+            return True
+        if not lang and any(COMMAND_LINE_RE.match(ln) for ln in body.splitlines()):
+            return True
+    return False
+
+
 def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 25, tools=None, personality=None, reviewer=None, num_ctx: int = 8192, system_template=None):
     """Roda um turno do agente.
 
@@ -438,6 +459,7 @@ def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 2
     tools = TOOLS if tools is None else tools
     offered = {t["function"]["name"] for t in tools}
     fixes_left = 2
+    nudges_left = 1
     base_system = system_prompt(workspace, personality, template=system_template)
     seen_urls = known_urls(history)                    # URLs de TODO o histórico (a compactação some com os resultados antigos)
     msgs = [{"role": "system", "content": base_system}, *compact_history(history)]
@@ -450,7 +472,7 @@ def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 2
     for _ in range(max_steps):
         content, thinking, calls = "", "", []
         msgs[0] = {"role": "system", "content": base_system + state_block(msgs, request_text)}
-        send, compacted = fit_context(msgs, tools, num_ctx)
+        send, compacted = fit_context(attribute_tool_results(msgs), tools, num_ctx)
         emit({"type": "usage", "tokens": estimate_tokens(send, tools), "num_ctx": num_ctx, "compacted": compacted})
         for chunk in stream(send, tools):
             m = chunk.get("message", {})
@@ -490,6 +512,16 @@ def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 2
             # Imagens inline com URL que não carrega (modelos pequenos inventam URLs): devolve o erro e deixa corrigir.
             bad = broken_images(reply["content"], seen_urls) if "show_image" in offered and fixes_left > 0 else []
             if not bad:
+                if nudges_left > 0 and gives_work_back(reply["content"]) and any(
+                        a["ok"] is False for a in _collect_actions(msgs[_last_user(msgs) + 1:])):
+                    nudges_left -= 1
+                    note = {"role": "assistant", "content": "", "tool_calls": [
+                        {"function": {"name": "system_note", "arguments": {}}}]}
+                    result = {"role": "tool", "tool_name": "system_note", "content": GIVE_BACK_NUDGE}
+                    for m in (note, result):
+                        msgs.append(m)
+                        emit({"type": "message", "message": m})
+                    continue
                 return
             fixes_left -= 1
             check = {"role": "assistant", "content": "", "tool_calls": [

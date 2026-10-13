@@ -14,6 +14,7 @@ CHARS_PER_TOKEN = 3.0        # estimativa conservadora para português
 RESERVE_TOKENS = 2500        # espaço para a resposta (e o raciocínio)
 ERROR_LINE_RE = re.compile(r"error|erro|fatal|not found|não encontrado|denied|negad|failed|falh|cannot|undefined|traceback", re.I)
 MAX_ACTIONS_IN_SUFFIX = 6
+SYNTHETIC_TOOLS = ("system_note", "check_images")   # chamadas inventadas pelo harness: não são ações do modelo
 
 
 def _last_user(msgs) -> int:
@@ -44,18 +45,39 @@ def action_outcome(result):
 
 
 def _collect_actions(msgs):
-    """Pares (chamada, resultado) de uma sequência de mensagens, na ordem. Resultado ausente = ok None."""
+    """Pares (chamada, resultado) de uma sequência de mensagens, na ordem. Resultado ausente = ok None.
+    Chamadas sintéticas do harness (SYNTHETIC_TOOLS) não contam: consomem o resultado, mas não aparecem."""
     actions, unresolved = [], []
     for m in msgs:
         if m.get("role") == "assistant":
             for c in m.get("tool_calls") or []:
                 a = {"label": action_label(c), "ok": None, "detail": ""}
-                actions.append(a)
+                if c.get("function", {}).get("name") not in SYNTHETIC_TOOLS:
+                    actions.append(a)
                 unresolved.append(a)
         elif m.get("role") == "tool" and unresolved:
             a = unresolved.pop(0)
             a["ok"], a["detail"] = action_outcome(m.get("content"))
     return actions
+
+
+def attribute_tool_results(msgs):
+    """Cópia em que cada resultado de tool começa com uma linha dizendo que foi o ASSISTENTE quem executou a ação.
+    O template do Qwen3 entrega o resultado dentro de um turno de usuário, e um modelo pequeno acaba achando que foi
+    o usuário quem rodou o comando que falhou. Só a cópia enviada ao modelo muda; histórico e UI ficam puros."""
+    out, calls = [], []
+    for m in msgs:
+        if m.get("role") == "assistant":
+            calls += m.get("tool_calls") or []
+        elif m.get("role") == "tool" and calls:
+            c = calls.pop(0)
+            name = c.get("function", {}).get("name", "?")
+            if name not in SYNTHETIC_TOOLS:
+                rest = action_label(c)[len(name):].strip()
+                head = f"[Resultado da ferramenta {name} que VOCÊ (o assistente) executou" + (f": {rest}]" if rest else "]")
+                m = {**m, "content": head + "\n" + (m.get("content") or "")}
+        out.append(m)
+    return out
 
 
 def _suffix(actions) -> str:
