@@ -42,7 +42,9 @@ As tools de arquivo ficam restritas ao workspace (`./workspace`). **`run_command
 
 ## Foto de perfil da IA
 
-O círculo no canto esquerdo do topo abre o seletor de foto. A imagem é recortada no centro em um quadrado, reduzida para 128x128 e mostrada como uma bolinha ao lado de cada mensagem da IA (os blocos de tools e as imagens ficam alinhados com os balões). Sem foto, aparece um círculo com "IA". Fica guardada só no `localStorage` deste navegador (não vai para o servidor nem para o modelo). O usuário ainda não tem foto.
+O círculo no canto esquerdo do topo abre o diálogo da foto. Ao escolher a imagem abre um editor de recorte: **arraste** para posicionar, dê **zoom** com o controle ou a rodinha do mouse (1x a 4x), **gire** de 90 em 90° e **Resetar** volta ao início. O círculo mostra o que vai aparecer; o recorte nunca deixa buracos. A foto vira uma bolinha de 48px ao lado de cada mensagem da IA (os blocos de tools e as imagens ficam alinhados com os balões). Sem foto, aparece um círculo com "IA".
+
+**Ajustar foto** reabre o editor com o original (reduzido a no máximo 768px) para você mudar posição e zoom sem enviar o arquivo de novo. Tudo fica só no `localStorage` deste navegador: não vai para o servidor nem para o modelo. O usuário ainda não tem foto.
 
 ## Markdown e imagens
 

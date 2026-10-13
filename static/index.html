@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Harness Agent</title>
 <style>
-  :root { --bg:#0f1115; --panel:#171a21; --border:#262b36; --text:#e6e8ee; --muted:#8b93a5; --accent:#6d8cff; --user:#232a3d; }
+  :root { --av:48px; --bg:#0f1115; --panel:#171a21; --border:#262b36; --text:#e6e8ee; --muted:#8b93a5; --accent:#6d8cff; --user:#232a3d; }
   @media (prefers-color-scheme: light) {
     :root { --bg:#f6f7f9; --panel:#fff; --border:#dfe2e8; --text:#1b1e26; --muted:#667085; --accent:#3d5afe; --user:#e8edff; }
   }
@@ -22,15 +22,21 @@
   .msg { padding:10px 14px; border-radius:12px; white-space:pre-wrap; word-wrap:break-word; max-width:92%; }
   .msg.user { background:var(--user); align-self:flex-end; }
   .msg.assistant { background:var(--panel); border:1px solid var(--border); align-self:flex-start; white-space:normal; }
-  .avatar { width:34px; height:34px; border-radius:50%; flex:none; overflow:hidden; display:flex; align-items:center; justify-content:center;
+  .avatar { width:var(--av); height:var(--av); border-radius:50%; flex:none; overflow:hidden; display:flex; align-items:center; justify-content:center;
             background-color:var(--accent); background-image:var(--ai-avatar, none); background-size:cover; background-position:center;
-            color:#fff; font-size:12px; font-weight:700; border:1px solid var(--border); }
+            color:#fff; font-size:15px; font-weight:700; border:1px solid var(--border); }
   :root.has-avatar .avatar { color:transparent; font-size:0; }
   .chat-row { display:flex; gap:10px; align-items:flex-start; align-self:flex-start; max-width:92%; min-width:0; }
-  .chat-row > .msg { align-self:auto; max-width:calc(100% - 44px); min-width:0; }
-  .msg.error, details.tool { margin-left:44px; }
+  .chat-row > .msg { align-self:auto; max-width:calc(100% - var(--av) - 10px); min-width:0; }
+  .msg.error, details.tool { margin-left:calc(var(--av) + 10px); }
   button.avatar-btn { padding:0; border-radius:50%; line-height:0; }
-  .avatar.big { width:96px; height:96px; font-size:26px; }
+  button.avatar-btn .avatar { width:40px; height:40px; font-size:13px; }
+  .avatar.big { width:128px; height:128px; font-size:32px; }
+  #avatarEditor canvas { display:block; margin:6px auto 10px; border-radius:12px; touch-action:none; cursor:grab; background:#222; max-width:100%; }
+  #avatarEditor canvas.dragging { cursor:grabbing; }
+  .crop-controls { display:flex; align-items:center; gap:10px; max-width:340px; margin:0 auto 8px; }
+  .crop-controls input[type=range] { flex:1; accent-color:var(--accent); }
+  #avatarEditor .hint { text-align:center; }
   .avatar-preview { display:flex; justify-content:center; margin:6px 0 10px; }
   #avatarMsg { min-height:1.2em; }
   .md > :first-child { margin-top:0; } .md > :last-child { margin-bottom:0; }
@@ -56,7 +62,7 @@
   .msg.error { background:transparent; border:1px solid #c0475a; color:#e46d80; align-self:flex-start; }
   details.think { color:var(--muted); font-size:13px; margin-bottom:6px; white-space:pre-wrap; }
   details.think summary { cursor:pointer; }
-  details.tool { align-self:flex-start; max-width:92%; width:calc(100% - 44px); border:1px solid var(--border); border-radius:10px; background:var(--panel); font-size:13px; }
+  details.tool { align-self:flex-start; max-width:92%; width:calc(100% - var(--av) - 10px); border:1px solid var(--border); border-radius:10px; background:var(--panel); font-size:13px; }
   details.tool > summary { cursor:pointer; padding:8px 12px; color:var(--muted); font-family:ui-monospace, Menlo, Consolas, monospace; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   details.tool.done > summary::before { content:"✓ "; color:#3fb27f; }
   details.tool.failed > summary::before { content:"✗ "; color:#e46d80; }
@@ -109,15 +115,33 @@
 
 <dialog id="avatarDlg">
   <h2>Foto de perfil da IA</h2>
-  <p>Aparece ao lado das mensagens da IA. A imagem é recortada em círculo, reduzida e guardada só neste navegador. Por enquanto, o usuário fica sem foto.</p>
-  <div class="avatar-preview"><span class="avatar big">IA</span></div>
-  <p id="avatarMsg"></p>
-  <input type="file" id="avatarFile" accept="image/*" hidden>
-  <div class="row">
-    <button id="avatarPick" type="button" class="primary">Escolher imagem…</button>
-    <button id="avatarRemove" type="button">Remover foto</button>
-    <span class="spacer"></span>
-    <button id="avatarClose" type="button">Fechar</button>
+  <div id="avatarView">
+    <p>Aparece ao lado das mensagens da IA. Depois de escolher a imagem você ajusta posição e zoom. Fica guardada só neste navegador. Por enquanto, o usuário fica sem foto.</p>
+    <div class="avatar-preview"><span class="avatar big">IA</span></div>
+    <p id="avatarMsg"></p>
+    <input type="file" id="avatarFile" accept="image/*" hidden>
+    <div class="row">
+      <button id="avatarPick" type="button" class="primary">Escolher imagem…</button>
+      <button id="avatarEdit" type="button">Ajustar foto</button>
+      <button id="avatarRemove" type="button">Remover foto</button>
+      <span class="spacer"></span>
+      <button id="avatarClose" type="button">Fechar</button>
+    </div>
+  </div>
+  <div id="avatarEditor" hidden>
+    <canvas id="cropCanvas"></canvas>
+    <div class="crop-controls">
+      <button id="cropLeft" type="button" title="Girar 90° à esquerda">↺</button>
+      <input id="cropZoom" type="range" min="1" max="4" step="0.01" value="1" title="Zoom">
+      <button id="cropRight" type="button" title="Girar 90° à direita">↻</button>
+      <button id="cropReset" type="button">Resetar</button>
+    </div>
+    <p class="hint">Arraste para posicionar. Use o controle ou a rodinha do mouse para dar zoom.</p>
+    <div class="row">
+      <button id="cropCancel" type="button">Cancelar</button>
+      <span class="spacer"></span>
+      <button id="cropSave" type="button" class="primary">Salvar foto</button>
+    </div>
   </div>
 </dialog>
 
@@ -141,40 +165,135 @@ const msgsEl = $("msgs"), logEl = $("log"), input = $("input"), sendBtn = $("sen
 let model = "";
 let history = load();           // [{role, content}] — é isso que dá contexto ao modelo
 let controller = null;
-const AKEY = "harness-ai-avatar";
+const AKEY = "harness-ai-avatar", SKEY = "harness-ai-avatar-src";   // recorte final (192px) e original reduzido, para reeditar
 const AVATAR_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+\/=]+$/;
+const lsGet = k => { try { return localStorage.getItem(k) || ""; } catch { return ""; } };
 function applyAvatar() {
-  let v = "";
-  try { v = localStorage.getItem(AKEY) || ""; } catch {}
-  const root = document.documentElement;
+  const v = lsGet(AKEY), root = document.documentElement;
   if (AVATAR_RE.test(v)) { root.style.setProperty("--ai-avatar", `url("${v}")`); root.classList.add("has-avatar"); }
   else { root.style.removeProperty("--ai-avatar"); root.classList.remove("has-avatar"); }
+  $("avatarEdit").hidden = !AVATAR_RE.test(v);
+  $("avatarRemove").hidden = !AVATAR_RE.test(v);
 }
-async function setAvatar(file) {
-  const msg = $("avatarMsg");
-  msg.textContent = "";
+
+// ---- editor de recorte: arrastar, zoom (controle ou rodinha), girar
+const VIEW = 260, CIRCLE = 236, OUT = 192;        // tela do editor, diâmetro do círculo, tamanho final
+const crop = { src: null, zoom: 1, rot: 0, ox: 0, oy: 0, keep: "image/png" };
+const cropCv = $("cropCanvas"), dpr = window.devicePixelRatio || 1;
+cropCv.width = cropCv.height = VIEW * dpr;
+cropCv.style.width = cropCv.style.height = VIEW + "px";
+
+const cropDims = () => crop.rot % 180 ? [crop.src.height, crop.src.width] : [crop.src.width, crop.src.height];
+const cropScale = () => CIRCLE / Math.min(...cropDims()) * crop.zoom;     // zoom 1 = a imagem cobre o círculo
+function cropClamp() {                                                    // nunca deixa o círculo com buraco
+  const [w, h] = cropDims(), s = cropScale();
+  const mx = Math.max(0, (w * s - CIRCLE) / 2), my = Math.max(0, (h * s - CIRCLE) / 2);
+  crop.ox = Math.max(-mx, Math.min(mx, crop.ox));
+  crop.oy = Math.max(-my, Math.min(my, crop.oy));
+}
+function cropPaint(ctx, cx, cy, k) {
+  ctx.save();
+  ctx.translate(cx + crop.ox * k, cy + crop.oy * k);
+  ctx.rotate(crop.rot * Math.PI / 180);
+  ctx.scale(cropScale() * k, cropScale() * k);
+  ctx.drawImage(crop.src, -crop.src.width / 2, -crop.src.height / 2);
+  ctx.restore();
+}
+function cropDraw() {
+  cropClamp();
+  const ctx = cropCv.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, VIEW, VIEW);
+  cropPaint(ctx, VIEW / 2, VIEW / 2, 1);
+  ctx.fillStyle = "rgba(0,0,0,.55)";                                      // escurece o que ficará de fora do círculo
+  ctx.beginPath(); ctx.rect(0, 0, VIEW, VIEW); ctx.arc(VIEW / 2, VIEW / 2, CIRCLE / 2, 0, Math.PI * 2, true); ctx.fill("evenodd");
+  ctx.strokeStyle = "rgba(255,255,255,.85)"; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.arc(VIEW / 2, VIEW / 2, CIRCLE / 2, 0, Math.PI * 2); ctx.stroke();
+  $("cropZoom").value = crop.zoom;
+}
+function cropExport() {
+  const c = document.createElement("canvas");
+  c.width = c.height = OUT;
+  cropPaint(c.getContext("2d"), OUT / 2, OUT / 2, OUT / CIRCLE);
+  return c.toDataURL("image/png");
+}
+function toCanvas(img, max = 768) {                                       // reduz o original (guarda menos no navegador)
+  const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight)), c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(img.naturalWidth * k)); c.height = Math.max(1, Math.round(img.naturalHeight * k));
+  c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+  return c;
+}
+async function loadImage(url) {
+  const img = new Image();
+  img.src = url;
+  await img.decode();
+  if (!img.naturalWidth || !img.naturalHeight) throw new Error("sem dimensões");
+  return img;
+}
+function openEditor(canvas, keepType) {
+  Object.assign(crop, { src: canvas, zoom: 1, rot: 0, ox: 0, oy: 0, keep: keepType });
+  $("avatarView").hidden = true; $("avatarEditor").hidden = false;
+  cropDraw();
+}
+function closeEditor(msg = "") {
+  $("avatarEditor").hidden = true; $("avatarView").hidden = false;
+  $("avatarMsg").textContent = msg;
+  crop.src = null;
+}
+async function pickAvatar(file) {
+  $("avatarMsg").textContent = "";
   if (!file) return;
   const url = URL.createObjectURL(file);
   try {
-    const img = new Image();
-    img.src = url;
-    await img.decode();
-    if (!img.naturalWidth || !img.naturalHeight) throw new Error("sem dimensões");
-    const side = Math.min(img.naturalWidth, img.naturalHeight), c = document.createElement("canvas");
-    c.width = c.height = 128;   // recorte quadrado central; o círculo vem do CSS
-    c.getContext("2d").drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, 128, 128);
-    try { localStorage.setItem(AKEY, c.toDataURL("image/png")); }
-    catch { msg.textContent = "Não deu para salvar a foto (armazenamento cheio ou bloqueado)."; return; }
-    applyAvatar();
-    msg.textContent = "Foto atualizada.";
-  } catch {
-    msg.textContent = "Não consegui ler essa imagem. Tente um PNG, JPEG, GIF ou WebP.";
-  } finally { URL.revokeObjectURL(url); }
+    const img = await loadImage(url);
+    openEditor(toCanvas(img), /jpeg/.test(file.type) ? "image/jpeg" : "image/png");
+  } catch { $("avatarMsg").textContent = "Não consegui ler essa imagem. Tente um PNG, JPEG, GIF ou WebP."; }
+  finally { URL.revokeObjectURL(url); }
 }
-$("avatarBtn").addEventListener("click", () => { $("avatarMsg").textContent = ""; $("avatarDlg").showModal(); });
+async function editAvatar() {
+  const url = AVATAR_RE.test(lsGet(SKEY)) ? lsGet(SKEY) : lsGet(AKEY);     // sem o original, edita o recorte atual
+  try { openEditor(toCanvas(await loadImage(url)), url.startsWith("data:image/jpeg") ? "image/jpeg" : "image/png"); }
+  catch { $("avatarMsg").textContent = "Não consegui abrir a foto atual."; }
+}
+function saveAvatar() {
+  try {
+    localStorage.setItem(AKEY, cropExport());
+    let src = "";
+    try { src = crop.src.toDataURL(crop.keep, 0.9); } catch {}
+    try { if (src && src.length < 1_500_000) localStorage.setItem(SKEY, src); else localStorage.removeItem(SKEY); }
+    catch { try { localStorage.removeItem(SKEY); } catch {} }
+  } catch { return closeEditor("Não deu para salvar a foto (armazenamento cheio ou bloqueado)."); }
+  applyAvatar();
+  closeEditor("Foto atualizada.");
+}
+
+let drag = null;
+cropCv.addEventListener("pointerdown", e => { drag = { x: e.clientX, y: e.clientY }; cropCv.setPointerCapture(e.pointerId); cropCv.classList.add("dragging"); });
+cropCv.addEventListener("pointermove", e => {
+  if (!drag) return;
+  crop.ox += e.clientX - drag.x; crop.oy += e.clientY - drag.y;
+  drag = { x: e.clientX, y: e.clientY };
+  cropDraw();
+});
+["pointerup", "pointercancel"].forEach(t => cropCv.addEventListener(t, () => { drag = null; cropCv.classList.remove("dragging"); }));
+cropCv.addEventListener("wheel", e => {
+  e.preventDefault();
+  crop.zoom = Math.max(1, Math.min(4, crop.zoom * Math.exp(-e.deltaY * 0.0015)));
+  cropDraw();
+}, { passive: false });
+$("cropZoom").addEventListener("input", e => { crop.zoom = parseFloat(e.target.value); cropDraw(); });
+$("cropLeft").addEventListener("click", () => { crop.rot = (crop.rot + 270) % 360; crop.ox = crop.oy = 0; cropDraw(); });
+$("cropRight").addEventListener("click", () => { crop.rot = (crop.rot + 90) % 360; crop.ox = crop.oy = 0; cropDraw(); });
+$("cropReset").addEventListener("click", () => { Object.assign(crop, { zoom: 1, rot: 0, ox: 0, oy: 0 }); cropDraw(); });
+$("cropCancel").addEventListener("click", () => closeEditor());
+$("cropSave").addEventListener("click", saveAvatar);
+
+$("avatarBtn").addEventListener("click", () => { closeEditor(); $("avatarDlg").showModal(); });
+$("avatarDlg").addEventListener("close", () => closeEditor());
 $("avatarPick").addEventListener("click", () => $("avatarFile").click());
-$("avatarFile").addEventListener("change", e => { setAvatar(e.target.files[0]); e.target.value = ""; });
-$("avatarRemove").addEventListener("click", () => { try { localStorage.removeItem(AKEY); } catch {} applyAvatar(); $("avatarMsg").textContent = "Foto removida."; });
+$("avatarFile").addEventListener("change", e => { pickAvatar(e.target.files[0]); e.target.value = ""; });
+$("avatarEdit").addEventListener("click", editAvatar);
+$("avatarRemove").addEventListener("click", () => { try { localStorage.removeItem(AKEY); localStorage.removeItem(SKEY); } catch {} applyAvatar(); $("avatarMsg").textContent = "Foto removida."; });
 $("avatarClose").addEventListener("click", () => $("avatarDlg").close());
 applyAvatar();
 
@@ -273,7 +392,7 @@ function addFigure(block, a) {
   const fig = document.createElement("figure");
   fig.className = "chat-img";
   fig.style.alignSelf = { center: "center", right: "flex-end" }[a.align] || "flex-start";
-  if (!a.align || a.align === "left") fig.style.marginLeft = "44px";   // alinha com os balões, ao lado da foto
+  if (!a.align || a.align === "left") fig.style.marginLeft = "calc(var(--av) + 10px)";   // alinha com os balões, ao lado da foto
   const img = document.createElement("img");
   img.src = "/api/image?u=" + encodeURIComponent(a.url);
   img.alt = a.caption || "";
