@@ -22,6 +22,17 @@
   .msg { padding:10px 14px; border-radius:12px; white-space:pre-wrap; word-wrap:break-word; max-width:92%; }
   .msg.user { background:var(--user); align-self:flex-end; }
   .msg.assistant { background:var(--panel); border:1px solid var(--border); align-self:flex-start; white-space:normal; }
+  .avatar { width:34px; height:34px; border-radius:50%; flex:none; overflow:hidden; display:flex; align-items:center; justify-content:center;
+            background-color:var(--accent); background-image:var(--ai-avatar, none); background-size:cover; background-position:center;
+            color:#fff; font-size:12px; font-weight:700; border:1px solid var(--border); }
+  :root.has-avatar .avatar { color:transparent; font-size:0; }
+  .chat-row { display:flex; gap:10px; align-items:flex-start; align-self:flex-start; max-width:92%; min-width:0; }
+  .chat-row > .msg { align-self:auto; max-width:calc(100% - 44px); min-width:0; }
+  .msg.error, details.tool { margin-left:44px; }
+  button.avatar-btn { padding:0; border-radius:50%; line-height:0; }
+  .avatar.big { width:96px; height:96px; font-size:26px; }
+  .avatar-preview { display:flex; justify-content:center; margin:6px 0 10px; }
+  #avatarMsg { min-height:1.2em; }
   .md > :first-child { margin-top:0; } .md > :last-child { margin-bottom:0; }
   .md p, .md ul, .md ol, .md pre, .md table, .md blockquote { margin:0 0 .7em; }
   .md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin:.9em 0 .4em; line-height:1.3; }
@@ -45,7 +56,7 @@
   .msg.error { background:transparent; border:1px solid #c0475a; color:#e46d80; align-self:flex-start; }
   details.think { color:var(--muted); font-size:13px; margin-bottom:6px; white-space:pre-wrap; }
   details.think summary { cursor:pointer; }
-  details.tool { align-self:flex-start; max-width:92%; width:100%; border:1px solid var(--border); border-radius:10px; background:var(--panel); font-size:13px; }
+  details.tool { align-self:flex-start; max-width:92%; width:calc(100% - 44px); border:1px solid var(--border); border-radius:10px; background:var(--panel); font-size:13px; }
   details.tool > summary { cursor:pointer; padding:8px 12px; color:var(--muted); font-family:ui-monospace, Menlo, Consolas, monospace; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   details.tool.done > summary::before { content:"✓ "; color:#3fb27f; }
   details.tool.failed > summary::before { content:"✗ "; color:#e46d80; }
@@ -81,6 +92,7 @@
 </head>
 <body>
 <header>
+  <button id="avatarBtn" class="avatar-btn" title="Foto de perfil da IA"><span class="avatar">IA</span></button>
   <h1>Harness Agent</h1>
   <span class="model" id="model"></span>
   <button id="promptBtn" title="Editar o prompt de sistema enviado ao modelo antes das suas mensagens">Prompt</button>
@@ -94,6 +106,20 @@
     <button id="send" type="submit">Enviar</button>
   </div>
 </form>
+
+<dialog id="avatarDlg">
+  <h2>Foto de perfil da IA</h2>
+  <p>Aparece ao lado das mensagens da IA. A imagem é recortada em círculo, reduzida e guardada só neste navegador. Por enquanto, o usuário fica sem foto.</p>
+  <div class="avatar-preview"><span class="avatar big">IA</span></div>
+  <p id="avatarMsg"></p>
+  <input type="file" id="avatarFile" accept="image/*" hidden>
+  <div class="row">
+    <button id="avatarPick" type="button" class="primary">Escolher imagem…</button>
+    <button id="avatarRemove" type="button">Remover foto</button>
+    <span class="spacer"></span>
+    <button id="avatarClose" type="button">Fechar</button>
+  </div>
+</dialog>
 
 <dialog id="promptDlg">
   <h2>Prompt de sistema</h2>
@@ -115,6 +141,43 @@ const msgsEl = $("msgs"), logEl = $("log"), input = $("input"), sendBtn = $("sen
 let model = "";
 let history = load();           // [{role, content}] — é isso que dá contexto ao modelo
 let controller = null;
+const AKEY = "harness-ai-avatar";
+const AVATAR_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+\/=]+$/;
+function applyAvatar() {
+  let v = "";
+  try { v = localStorage.getItem(AKEY) || ""; } catch {}
+  const root = document.documentElement;
+  if (AVATAR_RE.test(v)) { root.style.setProperty("--ai-avatar", `url("${v}")`); root.classList.add("has-avatar"); }
+  else { root.style.removeProperty("--ai-avatar"); root.classList.remove("has-avatar"); }
+}
+async function setAvatar(file) {
+  const msg = $("avatarMsg");
+  msg.textContent = "";
+  if (!file) return;
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    if (!img.naturalWidth || !img.naturalHeight) throw new Error("sem dimensões");
+    const side = Math.min(img.naturalWidth, img.naturalHeight), c = document.createElement("canvas");
+    c.width = c.height = 128;   // recorte quadrado central; o círculo vem do CSS
+    c.getContext("2d").drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, 128, 128);
+    try { localStorage.setItem(AKEY, c.toDataURL("image/png")); }
+    catch { msg.textContent = "Não deu para salvar a foto (armazenamento cheio ou bloqueado)."; return; }
+    applyAvatar();
+    msg.textContent = "Foto atualizada.";
+  } catch {
+    msg.textContent = "Não consegui ler essa imagem. Tente um PNG, JPEG, GIF ou WebP.";
+  } finally { URL.revokeObjectURL(url); }
+}
+$("avatarBtn").addEventListener("click", () => { $("avatarMsg").textContent = ""; $("avatarDlg").showModal(); });
+$("avatarPick").addEventListener("click", () => $("avatarFile").click());
+$("avatarFile").addEventListener("change", e => { setAvatar(e.target.files[0]); e.target.value = ""; });
+$("avatarRemove").addEventListener("click", () => { try { localStorage.removeItem(AKEY); } catch {} applyAvatar(); $("avatarMsg").textContent = "Foto removida."; });
+$("avatarClose").addEventListener("click", () => $("avatarDlg").close());
+applyAvatar();
+
 const PKEY = "harness-system-prompt";
 let defaultPrompt = "";
 const customPrompt = () => { try { return localStorage.getItem(PKEY) || ""; } catch { return ""; } };
@@ -171,8 +234,19 @@ function render(el, text, reasoning = "") {
 function addMsg(role, content = "") {
   const el = document.createElement("div");
   el.className = "msg " + role;
-  if (role === "assistant") render(el, content); else el.textContent = content;
-  msgsEl.append(el);
+  if (role !== "assistant") {
+    el.textContent = content;
+    msgsEl.append(el);
+    return el;
+  }
+  render(el, content);
+  const row = document.createElement("div");   // [foto da IA] [balão]
+  row.className = "chat-row";
+  const av = document.createElement("span");
+  av.className = "avatar";
+  av.textContent = "IA";
+  row.append(av, el);
+  msgsEl.append(row);
   return el;
 }
 
@@ -199,6 +273,7 @@ function addFigure(block, a) {
   const fig = document.createElement("figure");
   fig.className = "chat-img";
   fig.style.alignSelf = { center: "center", right: "flex-end" }[a.align] || "flex-start";
+  if (!a.align || a.align === "left") fig.style.marginLeft = "44px";   // alinha com os balões, ao lado da foto
   const img = document.createElement("img");
   img.src = "/api/image?u=" + encodeURIComponent(a.url);
   img.alt = a.caption || "";
@@ -360,7 +435,7 @@ async function send(text) {
       turn.push(m);
       if (m.role === "assistant" && cur) {
         render(cur.el, m.content, cur.reasoning);
-        if (!m.content && !cur.reasoning) cur.el.remove();
+        if (!m.content && !cur.reasoning) cur.el.closest(".chat-row").remove();
         (m.tool_calls || []).forEach(c => pending.push(addTool(c)));
       } else renderMessage(m, pending);
       if (m.role === "assistant") cur = null;

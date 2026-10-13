@@ -40,6 +40,10 @@ As tools de arquivo ficam restritas ao workspace (`./workspace`). **`run_command
 
 `web_search` e `fetch_url` usam só a stdlib. `fetch_url` recusa localhost, redes privadas e link-local (inclusive em redirecionamentos), para o modelo não alcançar serviços da sua máquina ou rede. O texto que volta vem marcado como conteúdo não confiável, mas uma página maliciosa ainda pode tentar induzir o modelo: fique de olho nos blocos de tool. A URL em si pode carregar dados (`?x=...`), então use `WEB=0` para desligar as duas tools se isso for um risco para você. A busca do DuckDuckGo é um scraping e às vezes cai no anti-bot; nesse caso o erro sugere `SEARXNG_URL`.
 
+## Foto de perfil da IA
+
+O círculo no canto esquerdo do topo abre o seletor de foto. A imagem é recortada no centro em um quadrado, reduzida para 128x128 e mostrada como uma bolinha ao lado de cada mensagem da IA (os blocos de tools e as imagens ficam alinhados com os balões). Sem foto, aparece um círculo com "IA". Fica guardada só no `localStorage` deste navegador (não vai para o servidor nem para o modelo). O usuário ainda não tem foto.
+
 ## Markdown e imagens
 
 As respostas do modelo são renderizadas como Markdown (títulos, listas, tabelas, citações, código com botão de copiar, links). O renderizador é próprio (`static/markdown.js`), sem dependências: todo texto é escapado, HTML cru do modelo nunca é interpretado e só links http(s) e `mailto:` viram links.
