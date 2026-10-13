@@ -53,6 +53,7 @@ Imagens:
 - No texto também funciona `![alt](url =300x)` (largura x altura em px ou %; em Markdown, `%` vale em relação à caixa da mensagem, então prefira px).
 - O navegador **nunca acessa a internet direto**: as imagens passam pelo servidor (`/api/image`), que usa as mesmas proteções do `fetch_url` (nada de rede interna), confere o conteúdo pelo cabeçalho do arquivo (não pelo `Content-Type`) e recusa SVG.
 - `WEB=0` desliga as tools de imagem e o proxy.
+- Se o modelo escrever a chamada como texto (`<image>{...}</image>` ou `<tool_call>{...}</tool_call>`) em vez de usar o mecanismo de tool call, o harness reconhece e executa, mas só para tools de leitura e exibição (web, imagens, `list_dir`, `read_file`). `run_command` e `write_file` nunca são disparados a partir de texto.
 
 ## sudo
 

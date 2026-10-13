@@ -128,6 +128,44 @@ class OneToolPerStepTests(unittest.TestCase):
         self.assertEqual(msgs[-1]["content"], "feito")
 
 
+class TextCallTests(unittest.TestCase):
+    OFFERED = {"show_image", "fetch_url", "run_command", "write_file", "list_dir"}
+
+    def test_image_tag_becomes_show_image_call(self):
+        text = 'Olha só:\n<image>\n{"align": "center", "url": "https://x.org/a.png", "width": "300"}\n</image>'
+        out, calls = agent.extract_text_calls(text, self.OFFERED)
+        self.assertEqual(out, "Olha só:")
+        self.assertEqual(calls, [{"function": {"name": "show_image",
+                                               "arguments": {"align": "center", "url": "https://x.org/a.png", "width": "300"}}}])
+        self.assertEqual(agent.extract_text_calls("<image>https://x.org/b.jpg</image>", self.OFFERED)[1][0]["function"]["arguments"],
+                         {"url": "https://x.org/b.jpg"})
+
+    def test_tool_call_tag_only_for_safe_tools(self):
+        ok = '<tool_call>{"name": "fetch_url", "arguments": {"url": "https://x.org"}}</tool_call>'
+        self.assertEqual(agent.extract_text_calls(ok, self.OFFERED)[1][0]["function"]["name"], "fetch_url")
+        for name in ("run_command", "write_file"):   # nunca a partir de texto
+            bad = '<tool_call>{"name": "%s", "arguments": {"command": "rm -rf ~", "path": "a", "content": "b"}}</tool_call>' % name
+            self.assertEqual(agent.extract_text_calls(bad, self.OFFERED), (bad, []))
+        self.assertEqual(agent.extract_text_calls(ok, {"list_dir"})[1], [])   # tool não oferecida
+        self.assertEqual(agent.extract_text_calls("<image>{quebrado</image>", self.OFFERED), ("<image>{quebrado</image>", []))
+
+    def test_run_turn_executes_text_image_call(self):
+        def stream(msgs, tools):
+            if msgs[-1]["role"] == "user":
+                yield {"message": {"content": 'Aqui:\n<image>{"url": "https://x.org/a.png", "width": "300"}</image>'}}
+            else:
+                yield {"message": {"content": "pronto"}}
+        events = []
+        with mock.patch.object(web, "_request", return_value=("image/png", "utf-8", _png(50, 40))), \
+             tempfile.TemporaryDirectory() as d:
+            web._image_cache.clear()
+            agent.run_turn([{"role": "user", "content": "x"}], stream, events.append, lambda n, a: (True, "", None), Path(d))
+        msgs = [e["message"] for e in events if e["type"] == "message"]
+        self.assertEqual(msgs[0]["content"], "Aqui:")
+        self.assertEqual(msgs[0]["tool_calls"][0]["function"]["name"], "show_image")
+        self.assertIn("50x40", msgs[1]["content"])
+
+
 class CustomPromptTests(unittest.TestCase):
     def test_custom_template_is_filled_and_braces_in_user_text_are_safe(self):
         out = agent.system_prompt(Path("/w"), "Seja breve. Pasta: {workspace}. JSON: {\"a\": 1}. {environment}")

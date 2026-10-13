@@ -154,6 +154,42 @@ def _run_command(workspace: Path, command: str, sudo_password) -> str:
     return _truncate(f"[exit {p.returncode}]\n{out}" if out else f"[exit {p.returncode}]")
 
 
+# Modelos pequenos às vezes escrevem a chamada como texto (<image>{...}</image>, <tool_call>{...}</tool_call>)
+# em vez de usar o mecanismo de tool call. Só aceitamos isso para tools de leitura/exibição: nunca run_command
+# nem write_file, para que um texto vindo de uma página da web não consiga disparar uma ação perigosa.
+TEXT_CALL_TOOLS = WEB_TOOLS | {"list_dir", "read_file"}
+TEXT_CALL_RE = re.compile(r"<(tool_call|image)>\s*(.*?)\s*</\1>", re.S)
+
+
+def extract_text_calls(content: str, offered: set):
+    """Devolve (texto sem as tags reconhecidas, [tool calls]). Tags que não dá para interpretar ficam no texto."""
+    calls = []
+
+    def convert(m):
+        kind, body = m.group(1), m.group(2)
+        try:
+            data = json.loads(body)
+        except ValueError:
+            data = {"url": body} if kind == "image" and re.fullmatch(r"https?://\S+", body) else None
+        if not isinstance(data, dict):
+            return m.group(0)
+        if kind == "image":
+            name, args = "show_image", data
+        else:
+            name, args = data.get("name"), data.get("arguments") or {}
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    return m.group(0)
+        if name not in TEXT_CALL_TOOLS or name not in offered or not isinstance(args, dict):
+            return m.group(0)
+        calls.append({"function": {"name": name, "arguments": args}})
+        return ""
+
+    return TEXT_CALL_RE.sub(convert, content).strip(), calls
+
+
 def strip_think(text: str) -> str:
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
     return re.sub(r"<think>.*", "", text, flags=re.S).strip()
@@ -206,6 +242,7 @@ Ambiente real (não presuma outro sistema):
 
 Como trabalhar:
 - Faça você mesmo. Nunca devolva uma lista de comandos para o usuário rodar: rode-os com run_command.
+- Use as ferramentas pelo mecanismo de tool call; nunca escreva uma chamada como texto (`<image>`, `<tool_call>`, JSON solto): texto não executa nada.
 - Chame UMA ferramenta por vez e leia o resultado antes da próxima: nunca emita compilar + executar na mesma resposta, nem encadeie com `;`. Programas compilados seguem este fluxo: escrever o código → compilar → se der erro, ler as mensagens, corrigir o arquivo e compilar de novo → só com a compilação bem-sucedida (exit 0) executar/testar.
 - Se um comando falhar, leia o erro, descubra a causa e tente de novo com a correção. Só pare quando a tarefa estiver concluída e verificada, ou quando realmente precisar de algo que só o usuário pode dar.
 - Para instalar algo, use o gerenciador de pacotes acima, sem prompts interativos. Comandos com sudo são permitidos: o usuário digita a senha na interface ao aprovar; nunca peça a senha no chat.
@@ -246,10 +283,14 @@ def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 2
                 emit({"type": "delta", "content": m["content"]})
             calls += m.get("tool_calls") or []
 
+        text_calls = []
+        if not calls:
+            content, text_calls = extract_text_calls(strip_think(content), offered)
+            calls = text_calls
         # Uma tool por passo: o modelo precisa ver o resultado de uma (ex.: o build) antes de decidir a próxima.
         skipped = len(calls) - 1 if calls else 0
         calls = calls[:1]
-        reply = {"role": "assistant", "content": strip_think(content)}
+        reply = {"role": "assistant", "content": content if text_calls else strip_think(content)}
         if calls:
             reply["tool_calls"] = calls
         msgs.append(reply)
