@@ -56,6 +56,15 @@ As tools de arquivo ficam restritas ao workspace (`./workspace`). **`run_command
 
 `web_search` e `fetch_url` usam só a stdlib. `fetch_url` recusa localhost, redes privadas e link-local (inclusive em redirecionamentos), para o modelo não alcançar serviços da sua máquina ou rede. O texto que volta vem marcado como conteúdo não confiável, mas uma página maliciosa ainda pode tentar induzir o modelo: fique de olho nos blocos de tool. A URL em si pode carregar dados (`?x=...`), então use `WEB=0` para desligar as duas tools se isso for um risco para você. A busca do DuckDuckGo é um scraping e às vezes cai no anti-bot; nesse caso o erro sugere `SEARXNG_URL`.
 
+## Raciocínio
+
+O seletor **Raciocínio** no topo tem três modos (a escolha fica salva):
+- **visível** (padrão): o raciocínio aparece num bloco recolhível "🧠 Raciocínio" no balão. Fica aberto enquanto o modelo pensa, fecha quando a resposta começa e mostra quanto tempo levou ("🧠 Raciocínio · 12s").
+- **oculto**: o modelo pensa normalmente, mas nada do raciocínio aparece (nem balão vazio). Só a linha de status.
+- **desligado**: o modelo não pensa (`think: false` vai de verdade para o Ollama). Responde bem mais rápido, mas o Qwen costuma errar mais sem pensar.
+
+Em qualquer modo que não seja "desligado", uma linha **"🧠 Pensando… 7s"** com contador fica no fim da conversa desde que você envia até a resposta começar, e volta quando o modelo retoma o raciocínio depois do resultado de uma tool. A variável `THINK=0` só muda o padrão para clientes que não mandam a escolha; a UI sempre manda.
+
 ## Informação atual (data e pesquisa)
 
 O modelo não tem relógio e responde com a data do treinamento (por isso dizia que estávamos em 2023). Para corrigir:

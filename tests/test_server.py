@@ -5,6 +5,7 @@ import struct
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -69,6 +70,28 @@ class ProfilesTests(unittest.TestCase):
         self.assertEqual(self.p.list(), [])
         with self.assertRaises(profiles.ProfileError):
             self.p.delete("Zé")
+
+
+class OllamaThinkParamTests(unittest.TestCase):
+    def sent_think(self, think):
+        captured = {}
+
+        class Resp:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def __iter__(self): return iter([b'{"message":{"content":"x"}}\n'])
+
+        def fake_urlopen(req, timeout=None):
+            captured["body"] = json.loads(req.data)
+            return Resp()
+        with mock.patch.object(server.urllib.request, "urlopen", fake_urlopen):
+            list(server.ollama_stream("m", think)([{"role": "user", "content": "x"}], []))
+        return captured["body"]["think"]
+
+    def test_think_is_decided_per_request_and_falls_back_to_the_env_default(self):
+        self.assertIs(self.sent_think(True), True)
+        self.assertIs(self.sent_think(False), False)          # "desligado" na UI: manda false de verdade
+        self.assertIs(self.sent_think(None), server.THINK)
 
 
 class ServerTests(unittest.TestCase):

@@ -4,7 +4,7 @@ Sem dependências externas. Configuração por variáveis de ambiente:
   OLLAMA_URL    base da API            (padrão: http://localhost:11434)
   MODEL         modelo                 (padrão: qwen3:8b)
   NUM_CTX       janela de contexto     (padrão: 8192) 
-  THINK         0 desliga o raciocínio (padrão: 1)
+  THINK         0 desliga o raciocínio por padrão; a UI manda o escolhido a cada mensagem (padrão: 1)
   WORKSPACE     pasta das tools        (padrão: ./workspace)
   AUTO_APPROVE  1 executa comandos sem pedir confirmação (padrão: 0)
   VALIDATOR_MODEL modelo do modo bypass e do revisor de português (padrão: o mesmo de MODEL)
@@ -47,12 +47,11 @@ APPROVAL_TIMEOUT = 300
 pending = {}  # id -> {"event": Event, "allow": bool}
 
 
-def ollama_stream(model):
+def ollama_stream(model, think=None):
     def stream(messages, tools):
         body = {"model": model, "messages": messages, "tools": tools, "stream": True,
                 "options": {"num_ctx": NUM_CTX}}
-        if THINK:
-            body["think"] = True
+        body["think"] = THINK if think is None else bool(think)
         req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"})
         try:
@@ -247,7 +246,7 @@ class Handler(BaseHTTPRequestHandler):
 
         WORKSPACE.mkdir(parents=True, exist_ok=True)
         try:
-            run_turn(data["messages"], ollama_stream(data.get("model") or MODEL), emit, approve, WORKSPACE,
+            run_turn(data["messages"], ollama_stream(data.get("model") or MODEL, data.get("think")), emit, approve, WORKSPACE,
                      tools=available_tools(WEB), personality=PROFILES.personality(data.get("profile")),
                      reviewer=(lambda text: review_text(validator_chat, text)) if data.get("review") else None)
         except (BrokenPipeError, ConnectionResetError):

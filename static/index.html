@@ -30,7 +30,7 @@
   :root.has-avatar .chat-row .avatar, :root.has-avatar #headerAvatar, .avatar.has-img { color:transparent; font-size:0; }
   #headerAvatar { width:40px; height:40px; font-size:13px; }
   .avatar.sm { width:38px; height:38px; font-size:13px; }
-  select#profileSel { font:inherit; color:var(--text); background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:6px 8px; max-width:150px; }
+  select#profileSel, select#thinkMode { min-width:max-content; font:inherit; color:var(--text); background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:6px 8px; }
   .prof-item { display:flex; align-items:center; gap:10px; padding:8px 10px; border:1px solid var(--border); border-radius:10px; margin-bottom:8px; }
   .prof-item.active { border-color:var(--accent); }
   .prof-item .name { flex:1; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -78,7 +78,9 @@
   .md-cap { display:block; color:var(--muted); font-size:13px; padding-top:4px; text-align:left; }
   .chat-row.wide { width:92%; }
   .chat-row.wide > .msg { flex:1 1 auto; }
-  .status { color:var(--muted); font-size:13px; font-style:italic; margin-left:calc(var(--av) + 10px); }
+  @keyframes pulse { 50% { opacity:.4; } }
+  .chat-row.blank { display:none; }
+  .status { animation:pulse 1.6s ease-in-out infinite; color:var(--muted); font-size:13px; font-style:italic; margin-left:calc(var(--av) + 10px); }
   details.review { margin-top:8px; font-size:12px; color:var(--muted); }
   details.review summary { cursor:pointer; }
   details.review div { margin:3px 0 0 14px; }
@@ -134,6 +136,9 @@
   <select id="profileSel" title="Perfil do modelo: define a foto e a personalidade"></select>
   <button id="profBtn" title="Criar e editar perfis (foto + personalidade)">Perfis…</button>
   <label class="bypass" title="Um segundo Qwen, sem o contexto da conversa, valida cada comando. Se ele tiver dúvida, pergunta a você."><input type="checkbox" id="bypass"> Modo bypass</label>
+  <select id="thinkMode" title="Raciocínio do modelo: visível (aparece num bloco recolhível), oculto (ele pensa, mas só aparece o aviso 'Pensando…') ou desligado (ele não pensa: responde mais rápido, mas costuma errar mais).">
+    <option value="show">Raciocínio: visível</option><option value="hide">Raciocínio: oculto</option><option value="off">Raciocínio: desligado</option>
+  </select>
   <label class="bypass" title="As pesquisas (busca, leitura de páginas, imagens) ficam ocultas e só aparece uma linha de status enquanto o modelo trabalha. Marque para ver os blocos."><input type="checkbox" id="showResearch"> Mostrar pesquisas</label>
   <label class="bypass" title="Uma segunda chamada ao modelo, sem o contexto da conversa, procura erros claros de português (conjugação, concordância, palavras inexistentes, caracteres chineses) e corrige só esses trechos. Mostra o que mudou."><input type="checkbox" id="review"> Revisar português</label>
   <button id="clear" title="Apaga a conversa e o contexto">Nova conversa</button>
@@ -454,6 +459,11 @@ $("profDlg").addEventListener("close", () => { crop.src = null; showPane("list")
   }
   try { ["harness-ai-avatar", "harness-ai-avatar-src", "harness-system-prompt"].forEach(k => localStorage.removeItem(k)); } catch {}
 })();
+const thinkSel = $("thinkMode");
+try { thinkSel.value = localStorage.getItem("harness-think") || "show"; } catch {}
+if (!thinkSel.value) thinkSel.value = "show";
+thinkSel.addEventListener("change", () => { try { localStorage.setItem("harness-think", thinkSel.value); } catch {} });
+const thinkMode = () => thinkSel.value;
 const showResearchEl = $("showResearch");
 try { showResearchEl.checked = localStorage.getItem("harness-show-research") === "1"; } catch {}
 const syncResearch = () => document.body.classList.toggle("show-research", showResearchEl.checked);
@@ -490,17 +500,20 @@ function splitThink(text) {
   return { think: m[1].trim(), answer: text.slice(m[0].length).trimStart() };
 }
 
-function render(el, text, reasoning = "") {
+function render(el, text, reasoning = "", secs = 0, done = false) {
   const parsed = splitThink(text);
   const think = (reasoning + parsed.think).trim();
-  const wasOpen = el.querySelector("details.think")?.open;
+  const showThink = !!think && thinkMode() === "show";
+  const thinking = !done && !parsed.answer.trim();              // ainda pensando: não começou a responder
+  const wasOpen = el.querySelector("details.think")?.open, prev = el.dataset.phase;
+  el.dataset.phase = thinking ? "t" : "a";
   el.textContent = "";
-  if (think) {
+  if (showThink) {
     const d = document.createElement("details");
     d.className = "think";
-    d.open = !!wasOpen;
+    d.open = thinking ? true : (prev === "t" ? false : !!wasOpen);   // aberto enquanto pensa; fecha quando a resposta começa
     const s = document.createElement("summary");
-    s.textContent = "Raciocínio";
+    s.textContent = "🧠 Raciocínio" + (secs ? ` · ${secs}s` : "");
     d.append(s, think);
     el.append(d);
   }
@@ -508,8 +521,10 @@ function render(el, text, reasoning = "") {
   body.className = "md";
   body.innerHTML = mdToHtml(parsed.answer);   // mdToHtml escapa todo texto; ver static/markdown.js
   el.append(body);
+  const row = el.closest(".chat-row");
+  row?.classList.toggle("blank", !parsed.answer.trim() && !showThink);   // nada a mostrar ainda (ex.: pensando em modo oculto)
   // balão com figura/imagem em %: ocupa a largura toda, senão a porcentagem não tem em relação a quê
-  el.closest(".chat-row")?.classList.toggle("wide", !!body.querySelector(".md-fig, .md-img[style*='%']"));
+  row?.classList.toggle("wide", !!body.querySelector(".md-fig, .md-img[style*='%']"));
 }
 
 function addMsg(role, content = "") {
@@ -717,20 +732,36 @@ async function send(text) {
 
   const turn = [], pending = [];
   let cur = null, failed = false, lastReview = null, statusEl = null;
-  function setStatus(t) {
+  let thinkTimer = null, thinkSince = 0;
+  function paintStatus(t) {
     if (!t) { if (statusEl) statusEl.remove(); statusEl = null; return; }
-    if (!statusEl) { statusEl = document.createElement("div"); statusEl.className = "status"; msgsEl.append(statusEl); }
+    if (!statusEl) { statusEl = document.createElement("div"); statusEl.className = "status"; }
     statusEl.textContent = t;
+    msgsEl.append(statusEl);                   // sempre no fim da conversa
+    scrollDown();
+  }
+  function stopThinking() { if (thinkTimer) { clearInterval(thinkTimer); thinkTimer = null; } }
+  function setStatus(t) { stopThinking(); paintStatus(t); }
+  function startThinking() {                   // "🧠 Pensando… 7s" até a resposta começar (ou outra etapa assumir a linha)
+    if (thinkMode() === "off" || thinkTimer) return;
+    thinkSince = Date.now();
+    const tick = () => { const n = Math.floor((Date.now() - thinkSince) / 1000); paintStatus("🧠 Pensando…" + (n >= 2 ? ` ${n}s` : "")); };
+    tick();
+    thinkTimer = setInterval(tick, 1000);
   }
   controller = new AbortController();
   setBusy(true);
+  startThinking();
 
   function handle(ev) {
     if (ev.type === "delta") {
-      if (!cur) cur = { el: addMsg("assistant", "…"), text: "", reasoning: "" };
+      if (!cur) cur = { el: addMsg("assistant", "…"), text: "", reasoning: "", t0: 0, secs: 0 };
+      if (ev.reasoning && !cur.t0) cur.t0 = Date.now();
+      if (ev.content && cur.t0 && !cur.secs) cur.secs = Math.max(1, Math.round((Date.now() - cur.t0) / 1000));
       cur.text += ev.content || "";
       cur.reasoning += ev.reasoning || "";
-      render(cur.el, cur.text, cur.reasoning);
+      render(cur.el, cur.text, cur.reasoning, cur.secs);
+      if (ev.content) setStatus("");           // começou a responder: some o "Pensando…"
     } else if (ev.type === "status") {
       setStatus(ev.text);
     } else if (ev.type === "review") {
@@ -739,10 +770,11 @@ async function send(text) {
       const m = ev.message;
       if (m.role === "assistant") setStatus(researchStatus(m.tool_calls));   // a linha some quando chega a próxima resposta
       turn.push(m);
+      if (m.role === "tool") startThinking();   // o modelo volta a pensar com o resultado da tool
       if (m.role === "assistant" && cur) {
-        render(cur.el, m.content, cur.reasoning);
+        render(cur.el, m.content, cur.reasoning, cur.secs, true);
         if (lastReview) { addReview(cur.el, lastReview); lastReview = null; }
-        if (!m.content && !cur.reasoning) cur.el.closest(".chat-row").remove();
+        if (cur.el.closest(".chat-row").classList.contains("blank")) cur.el.closest(".chat-row").remove();
         (m.tool_calls || []).forEach(c => pending.push(addTool(c)));
       } else renderMessage(m, pending);
       if (m.role === "assistant") cur = null;
@@ -761,7 +793,7 @@ async function send(text) {
     const res = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model, messages: history, bypass: bypassEl.checked, review: reviewEl.checked, profile: activeId }),
+      body: JSON.stringify({ model, messages: history, bypass: bypassEl.checked, review: reviewEl.checked, think: thinkMode() !== "off", profile: activeId }),
       signal: controller.signal,
     });
     if (!res.ok) throw new Error(res.statusText);
