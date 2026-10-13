@@ -56,6 +56,14 @@ As tools de arquivo ficam restritas ao workspace (`./workspace`). **`run_command
 
 `web_search` e `fetch_url` usam só a stdlib. `fetch_url` recusa localhost, redes privadas e link-local (inclusive em redirecionamentos), para o modelo não alcançar serviços da sua máquina ou rede. O texto que volta vem marcado como conteúdo não confiável, mas uma página maliciosa ainda pode tentar induzir o modelo: fique de olho nos blocos de tool. A URL em si pode carregar dados (`?x=...`), então use `WEB=0` para desligar as duas tools se isso for um risco para você. A busca do DuckDuckGo é um scraping e às vezes cai no anti-bot; nesse caso o erro sugere `SEARXNG_URL`.
 
+## Revisão de português
+
+A opção **Revisar português** (ligada por padrão) faz uma segunda chamada ao modelo depois que ele termina a resposta final. O revisor **não vê a conversa**: só recebe o texto (sem os blocos de código) e procura erros claros, como verbo mal conjugado, falta de concordância, palavra que não existe, frase sem sentido e caracteres chineses no meio do texto. Ele devolve **correções pontuais** (`trecho` → `correção`, com o motivo), e a UI mostra o que mudou num aviso "✎ Português revisado" que abre com o antes e o depois. O histórico guarda o texto já corrigido.
+
+Por que correções e não um texto reescrito: um modelo pequeno reescrevendo tudo poderia mudar o sentido ou estragar código, links e tabelas. Uma correção só vale se o trecho existir exatamente uma vez, não estiver em código, link ou URL, e a troca não introduzir links, código ou caracteres CJK. Se o revisor falhar ou responder lixo, o texto segue como estava. Respostas que chamam tools e textos com menos de 40 caracteres não passam pela revisão; textos longos são revisados por partes (até 4).
+
+Custo: uma chamada extra por resposta (a mais lenta é a leitura do texto). Desligue a opção se quiser respostas mais rápidas. Por padrão usa o mesmo modelo (`VALIDATOR_MODEL` muda isso, mas aí o Ollama recarrega o modelo a cada troca). A revisão só aparece ao vivo, não é restaurada ao recarregar a página. O prompt fixo também pede português do Brasil sem misturar idiomas, para o erro aparecer menos.
+
 ## Markdown e imagens
 
 As respostas do modelo são renderizadas como Markdown (títulos, listas, tabelas, citações, código com botão de copiar, links). O renderizador é próprio (`static/markdown.js`), sem dependências: todo texto é escapado, HTML cru do modelo nunca é interpretado e só links http(s) e `mailto:` viram links.

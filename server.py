@@ -7,7 +7,7 @@ Sem dependências externas. Configuração por variáveis de ambiente:
   THINK         0 desliga o raciocínio (padrão: 1)
   WORKSPACE     pasta das tools        (padrão: ./workspace)
   AUTO_APPROVE  1 executa comandos sem pedir confirmação (padrão: 0)
-  VALIDATOR_MODEL modelo do modo bypass (padrão: o mesmo de MODEL)
+  VALIDATOR_MODEL modelo do modo bypass e do revisor de português (padrão: o mesmo de MODEL)
   WEB           0 desliga as tools de internet (padrão: 1)
   SEARXNG_URL   usa uma instância SearXNG na busca, em vez do DuckDuckGo
   PROFILES_DIR  pasta dos perfis       (padrão: ./profiles)
@@ -25,6 +25,7 @@ from pathlib import Path
 
 import web
 from agent import available_tools, run_turn, uses_sudo
+from reviewer import review_text
 from profiles import KEEP, Profiles, ProfileError
 from validator import validate_command
 
@@ -247,7 +248,8 @@ class Handler(BaseHTTPRequestHandler):
         WORKSPACE.mkdir(parents=True, exist_ok=True)
         try:
             run_turn(data["messages"], ollama_stream(data.get("model") or MODEL), emit, approve, WORKSPACE,
-                     tools=available_tools(WEB), personality=PROFILES.personality(data.get("profile")))
+                     tools=available_tools(WEB), personality=PROFILES.personality(data.get("profile")),
+                     reviewer=(lambda text: review_text(validator_chat, text)) if data.get("review") else None)
         except (BrokenPipeError, ConnectionResetError):
             return  # navegador cancelou
         except Exception as e:

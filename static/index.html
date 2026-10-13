@@ -76,6 +76,11 @@
   .md-cap { display:block; color:var(--muted); font-size:13px; padding-top:4px; text-align:left; }
   .chat-row.wide { width:92%; }
   .chat-row.wide > .msg { flex:1 1 auto; }
+  .status { color:var(--muted); font-size:13px; font-style:italic; margin-left:calc(var(--av) + 10px); }
+  details.review { margin-top:8px; font-size:12px; color:var(--muted); }
+  details.review summary { cursor:pointer; }
+  details.review div { margin:3px 0 0 14px; }
+  details.review del { color:#c0475a; } details.review ins { color:#3fb27f; text-decoration:none; font-weight:600; }
   .md-img { max-width:100%; height:auto; border-radius:8px; vertical-align:middle; object-fit:contain; }
   .img-fail { color:var(--muted); font-size:13px; }
   figure.chat-img { margin:0; max-width:92%; }
@@ -126,6 +131,7 @@
   <select id="profileSel" title="Perfil do modelo: define a foto e a personalidade"></select>
   <button id="profBtn" title="Criar e editar perfis (foto + personalidade)">Perfis…</button>
   <label class="bypass" title="Um segundo Qwen, sem o contexto da conversa, valida cada comando. Se ele tiver dúvida, pergunta a você."><input type="checkbox" id="bypass"> Modo bypass</label>
+  <label class="bypass" title="Uma segunda chamada ao modelo, sem o contexto da conversa, procura erros claros de português (conjugação, concordância, palavras inexistentes, caracteres chineses) e corrige só esses trechos. Mostra o que mudou."><input type="checkbox" id="review"> Revisar português</label>
   <button id="clear" title="Apaga a conversa e o contexto">Nova conversa</button>
 </header>
 <div id="log"><div class="wrap" id="msgs"></div></div>
@@ -444,6 +450,9 @@ $("profDlg").addEventListener("close", () => { crop.src = null; showPane("list")
   }
   try { ["harness-ai-avatar", "harness-ai-avatar-src", "harness-system-prompt"].forEach(k => localStorage.removeItem(k)); } catch {}
 })();
+const reviewEl = $("review");
+try { reviewEl.checked = localStorage.getItem("harness-review") !== "0"; } catch { reviewEl.checked = true; }
+reviewEl.addEventListener("change", () => { try { localStorage.setItem("harness-review", reviewEl.checked ? "1" : "0"); } catch {} });
 const bypassEl = $("bypass");
 try { bypassEl.checked = localStorage.getItem("harness-bypass") === "1"; } catch {}
 bypassEl.addEventListener("change", () => { try { localStorage.setItem("harness-bypass", bypassEl.checked ? "1" : "0"); } catch {} });
@@ -667,6 +676,20 @@ function trimIncomplete(turn) {
   return turn;
 }
 
+function addReview(bubble, edits) {            // o que o revisor trocou: antes -> depois (motivo)
+  const d = document.createElement("details"), sum = document.createElement("summary");
+  d.className = "review";
+  sum.textContent = `✎ Português revisado (${edits.length} ${edits.length === 1 ? "correção" : "correções"})`;
+  d.append(sum);
+  edits.forEach(e => {
+    const row = document.createElement("div"), del = document.createElement("del"), ins = document.createElement("ins");
+    del.textContent = e.find; ins.textContent = e.replace;
+    row.append(del, " → ", ins, e.motivo ? ` — ${e.motivo}` : "");
+    d.append(row);
+  });
+  bubble.append(d);
+}
+
 async function send(text) {
   if (history.length === 0) msgsEl.textContent = "";
   history.push({ role: "user", content: text });
@@ -674,7 +697,12 @@ async function send(text) {
   addMsg("user", text);
 
   const turn = [], pending = [];
-  let cur = null, failed = false;
+  let cur = null, failed = false, lastReview = null, statusEl = null;
+  function setStatus(t) {
+    if (!t) { if (statusEl) statusEl.remove(); statusEl = null; return; }
+    if (!statusEl) { statusEl = document.createElement("div"); statusEl.className = "status"; msgsEl.append(statusEl); }
+    statusEl.textContent = t;
+  }
   controller = new AbortController();
   setBusy(true);
 
@@ -684,11 +712,17 @@ async function send(text) {
       cur.text += ev.content || "";
       cur.reasoning += ev.reasoning || "";
       render(cur.el, cur.text, cur.reasoning);
+    } else if (ev.type === "status") {
+      setStatus(ev.text);
+    } else if (ev.type === "review") {
+      lastReview = ev.edits;
     } else if (ev.type === "message") {
       const m = ev.message;
+      setStatus("");
       turn.push(m);
       if (m.role === "assistant" && cur) {
         render(cur.el, m.content, cur.reasoning);
+        if (lastReview) { addReview(cur.el, lastReview); lastReview = null; }
         if (!m.content && !cur.reasoning) cur.el.closest(".chat-row").remove();
         (m.tool_calls || []).forEach(c => pending.push(addTool(c)));
       } else renderMessage(m, pending);
@@ -708,7 +742,7 @@ async function send(text) {
     const res = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model, messages: history, bypass: bypassEl.checked, profile: activeId }),
+      body: JSON.stringify({ model, messages: history, bypass: bypassEl.checked, review: reviewEl.checked, profile: activeId }),
       signal: controller.signal,
     });
     if (!res.ok) throw new Error(res.statusText);
@@ -734,6 +768,7 @@ async function send(text) {
   history.push(...kept);
   if (failed && !kept.length) history.pop();   // pergunta sem resposta não fica no contexto
   save();
+  setStatus("");
   controller = null;
   setBusy(false);
   input.focus();
