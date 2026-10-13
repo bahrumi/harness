@@ -52,8 +52,13 @@ As respostas do modelo são renderizadas como Markdown (títulos, listas, tabela
 
 Imagens:
 - **`show_image`** exibe uma imagem (PNG, JPEG, GIF ou WebP, até 8 MB) na conversa. O modelo escolhe `width` (px ou %), `height`, `align` (left/center/right) e `caption`. Ele não enxerga a imagem, só recebe as dimensões originais para decidir o tamanho. As URLs vêm de `search_images`, da lista de imagens que o `fetch_url` devolve ou de você.
-- No texto também funciona `![alt](url =300x)` (largura x altura em px ou %; em Markdown, `%` vale em relação à caixa da mensagem, então prefira px).
+- **No meio do texto**, o modelo escreve Markdown com atributos: `![descrição](url){width=300 align=right caption="Legenda"}`.
+  - `align=left|right`: a imagem flutua e o texto a contorna; `center`: bloco centralizado; `inline` (ou omitido): no fluxo da frase.
+  - `width`/`height` em px (máx. 1600) ou `%` da largura do balão. A forma curta `![d](url =300x)` também vale.
+  - `caption` é a legenda (sempre texto puro).
+- **Verificação:** depois de cada resposta, o harness confere se as imagens http(s) do texto carregam. Se alguma falhar (modelos pequenos inventam URLs), o modelo recebe o erro numa chamada `check_images` visível na conversa e pode corrigir a resposta (até 2 vezes por turno). Imagens que carregam não custam nenhuma volta extra.
 - O navegador **nunca acessa a internet direto**: as imagens passam pelo servidor (`/api/image`), que usa as mesmas proteções do `fetch_url` (nada de rede interna), confere o conteúdo pelo cabeçalho do arquivo (não pelo `Content-Type`) e recusa SVG.
+- Onde o modelo acha imagens: `search_images` (Wikimedia Commons), a lista de imagens que o `fetch_url` devolve para cada página, ou URLs que você der.
 - `WEB=0` desliga as tools de imagem e o proxy.
 - Se o modelo escrever a chamada como texto (`<image>{...}</image>` ou `<tool_call>{...}</tool_call>`) em vez de usar o mecanismo de tool call, o harness reconhece e executa, mas só para tools de leitura e exibição (web, imagens, `list_dir`, `read_file`). `run_command` e `write_file` nunca são disparados a partir de texto.
 

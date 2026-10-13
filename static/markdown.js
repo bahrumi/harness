@@ -13,21 +13,41 @@
   }
   const imgStyle = (w, h) => [sizeCss(w, "width"), sizeCss(h, "height")].filter(Boolean).join(";");
 
-  function imgHtml(alt, url, w, h) {
+  function parseAttrs(str) {
+    const o = {};
+    (str || "").replace(/([a-z]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'}]+))/gi,
+      (_, k, a, b, c) => { o[k.toLowerCase()] = a !== undefined ? a : b !== undefined ? b : c; return ""; });
+    return o;
+  }
+
+  // ![alt](url){width=300 align=right caption="Legenda"}  ou  ![alt](url =300x)
+  // align: left/right (o texto contorna), center (bloco centralizado), inline (no fluxo do texto, padrão)
+  function imgHtml(alt, url, w, h, attrs = {}) {
     if (!/^https?:\/\//i.test(url)) return esc(alt);
-    const st = imgStyle(w, h);
-    return `<img class="md-img" src="${esc(proxied(url))}" alt="${esc(alt)}" loading="lazy" referrerpolicy="no-referrer"` +
-      (st ? ` style="${esc(st)}"` : "") + ">";
+    const width = attrs.width || w, height = attrs.height || h, caption = attrs.caption || "";
+    let align = String(attrs.align || "").toLowerCase();
+    if (!["left", "right", "center", "inline"].includes(align)) align = caption ? "center" : "";
+    const src = `src="${esc(proxied(url))}" alt="${esc(alt)}" loading="lazy" referrerpolicy="no-referrer"`;
+    if (!align || align === "inline" && !caption) {
+      const st = imgStyle(width, height);
+      return `<img class="md-img" ${src}${st ? ` style="${esc(st)}"` : ""}>`;
+    }
+    // figura: porcentagem vale para a figura (em relação ao balão) e a imagem a preenche
+    const pct = /%\s*$/.test(String(width || ""));
+    const figSt = pct ? sizeCss(width, "width") : "";
+    const imgSt = pct ? ["width:100%", sizeCss(height, "height")].filter(Boolean).join(";") : imgStyle(width, height);
+    return `<span class="md-fig ${align}"${figSt ? ` style="${esc(figSt)}"` : ""}><img class="md-img" ${src}${imgSt ? ` style="${esc(imgSt)}"` : ""}>` +
+      (caption ? `<span class="md-cap">${esc(caption)}</span>` : "") + "</span>";
   }
 
   const URL_RE = "((?:[^\\s()]|\\([^\\s()]*\\))+)";   // aceita um nível de parênteses (links da Wikipédia)
-  const IMG_RE = new RegExp("!\\[([^\\]]*)\\]\\(\\s*" + URL_RE + "(?:\\s+=(\\d*%?)x(\\d*%?))?\\s*\\)", "g");
+  const IMG_RE = new RegExp("!\\[([^\\]]*)\\]\\(\\s*" + URL_RE + "(?:\\s+=(\\d*%?)x(\\d*%?))?\\s*\\)(?:\\{([^}\\n]*)\\})?", "g");
   const LINK_RE = new RegExp("\\[([^\\]]+)\\]\\(\\s*" + URL_RE + '(?:\\s+"[^"]*")?\\s*\\)', "g");
 
   function inline(s, store) {
     const hold = html => "\u0000" + (store.push(html) - 1) + "\u0000";
     s = s.replace(/`([^`\n]+)`/g, (_, c) => hold("<code>" + esc(c) + "</code>"));
-    s = s.replace(IMG_RE, (_, alt, url, w, h) => hold(imgHtml(alt, url, w, h)));
+    s = s.replace(IMG_RE, (_, alt, url, w, h, attrs) => hold(imgHtml(alt, url, w, h, parseAttrs(attrs))));
     s = s.replace(LINK_RE, (_, t, url) => /^(https?:\/\/|mailto:)/i.test(url)
       ? hold(`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${inline(t, store)}</a>`)
       : esc(t));

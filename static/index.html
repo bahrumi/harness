@@ -54,6 +54,16 @@
   .md .code-head button { padding:1px 8px; font-size:12px; }
   .md table { border-collapse:collapse; display:block; overflow-x:auto; }
   .md th, .md td { border:1px solid var(--border); padding:4px 10px; } .md th { background:var(--bg); }
+  .md { display:flow-root; }
+  .md-fig { display:block; margin:.4em 0; max-width:100%; }
+  .md-fig.center { margin-left:auto; margin-right:auto; width:fit-content; text-align:center; }
+  .md-fig.left { float:left; margin:.2em 1em .6em 0; max-width:60%; }
+  .md-fig.right { float:right; margin:.2em 0 .6em 1em; max-width:60%; }
+  .md-fig.inline { display:inline-block; vertical-align:middle; margin:0 .3em; }
+  .md-fig img { display:block; max-width:100%; height:auto; border-radius:8px; }
+  .md-cap { display:block; color:var(--muted); font-size:13px; padding-top:4px; text-align:left; }
+  .chat-row.wide { width:92%; }
+  .chat-row.wide > .msg { flex:1 1 auto; }
   .md-img { max-width:100%; height:auto; border-radius:8px; vertical-align:middle; object-fit:contain; }
   .img-fail { color:var(--muted); font-size:13px; }
   figure.chat-img { margin:0; max-width:92%; }
@@ -348,6 +358,8 @@ function render(el, text, reasoning = "") {
   body.className = "md";
   body.innerHTML = mdToHtml(parsed.answer);   // mdToHtml escapa todo texto; ver static/markdown.js
   el.append(body);
+  // balão com figura/imagem em %: ocupa a largura toda, senão a porcentagem não tem em relação a quê
+  el.closest(".chat-row")?.classList.toggle("wide", !!body.querySelector(".md-fig, .md-img[style*='%']"));
 }
 
 function addMsg(role, content = "") {
@@ -366,6 +378,7 @@ function addMsg(role, content = "") {
   av.textContent = "IA";
   row.append(av, el);
   msgsEl.append(row);
+  render(el, content);   // de novo, agora que o balão está na linha (para marcar .wide)
   return el;
 }
 

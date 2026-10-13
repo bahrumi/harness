@@ -29,6 +29,17 @@ test("imagens vão pelo proxy e aceitam tamanho", () => {
   assert.equal(md("![x](javascript:alert(1))"), "<p>x</p>");              // esquema não permitido vira só o texto
 });
 
+test("imagem inline com alinhamento, tamanho e legenda", () => {
+  const right = md('Texto ![gato](https://x.org/g.png){width=200 align=right} segue');
+  assert.match(right, /<span class="md-fig right"><img class="md-img" src="[^"]+" alt="gato"[^>]*style="width:200px"><\/span>/);
+  assert.match(right, /^<p>Texto <span/);                                     // dentro do parágrafo: o texto contorna
+  const cap = md('![a](https://x.org/a.png){width=50% caption="Uma <b>legenda</b>"}');
+  assert.match(cap, /<span class="md-fig center" style="width:50%"><img [^>]*style="width:100%"><span class="md-cap">Uma &lt;b&gt;legenda&lt;\/b&gt;<\/span>/);
+  assert.match(md("![a](https://x.org/a.png){align=inline}"), /^<p><img class="md-img"/);   // inline sem legenda = <img> comum
+  assert.match(md("![a](https://x.org/a.png){align=bogus width=999999}"), /width:1600px/);   // align inválido ignorado, tamanho limitado
+  assert.doesNotMatch(md('![a](https://x.org/a.png){caption="x" onerror="alert(1)"}'), /onerror/);
+});
+
 test("HTML e URLs perigosas não viram elementos ou atributos", () => {
   const attacks = [
     "<img src=x onerror=alert(1)>", "<script>alert(1)</script>", "[x](javascript:alert(1))",

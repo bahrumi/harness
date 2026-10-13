@@ -128,6 +128,44 @@ class OneToolPerStepTests(unittest.TestCase):
         self.assertEqual(msgs[-1]["content"], "feito")
 
 
+class InlineImageCheckTests(unittest.TestCase):
+    def run_turn(self, replies, request):
+        """replies: respostas do modelo, em ordem. request: substitui web._request."""
+        it = iter(replies)
+        sent = []
+
+        def stream(msgs, tools):
+            sent.append(list(msgs))
+            yield {"message": {"content": next(it)}}
+        events = []
+        web._image_cache.clear()
+        with mock.patch.object(web, "_request", side_effect=request), tempfile.TemporaryDirectory() as d:
+            agent.run_turn([{"role": "user", "content": "x"}], stream, events.append, lambda n, a: (True, "", None), Path(d))
+        return [e["message"] for e in events if e["type"] == "message"], sent
+
+    def test_broken_inline_image_gives_the_model_a_chance_to_fix(self):
+        def request(url, *a, **k):
+            if "inventada" in url:
+                raise web.WebError("HTTP 404 em " + url)
+            return ("image/png", "utf-8", _png(10, 10))
+        msgs, sent = self.run_turn(["Veja ![x](https://x.org/inventada.png){align=right}", "Veja ![x](https://x.org/boa.png){align=right}"], request)
+        self.assertEqual([m["role"] for m in msgs], ["assistant", "assistant", "tool", "assistant"])
+        self.assertEqual(msgs[1]["tool_calls"][0]["function"]["name"], "check_images")
+        self.assertIn("inventada.png: HTTP 404", msgs[2]["content"])
+        self.assertIn("inventada.png", " ".join(m["content"] for m in sent[1]))   # o modelo viu o erro
+        self.assertIn("boa.png", msgs[3]["content"])
+
+    def test_valid_inline_images_cost_no_extra_turn(self):
+        msgs, _ = self.run_turn(["![x](https://x.org/ok.png =50x)"], lambda *a, **k: ("image/png", "utf-8", _png(10, 10)))
+        self.assertEqual(len(msgs), 1)
+
+    def test_gives_up_after_two_fixes(self):
+        def boom(url, *a, **k):
+            raise web.WebError("HTTP 404")
+        msgs, _ = self.run_turn(["![x](https://x.org/a.png)"] * 3, boom)
+        self.assertEqual([m["role"] for m in msgs].count("assistant"), 3 + 2)   # 3 respostas + 2 chamadas sintéticas
+
+
 class TextCallTests(unittest.TestCase):
     OFFERED = {"show_image", "fetch_url", "run_command", "write_file", "list_dir"}
 
