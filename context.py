@@ -5,7 +5,7 @@ Problemas que isto resolve (modelo de 8B, janela de 8k tokens):
 - ele não sabe o que já executou e o que falhou neste pedido;
 - quando a janela enche, o Ollama corta o histórico sozinho, sem avisar.
 
-Tudo aqui trabalha numa CÓPIA enviada ao modelo; o histórico guardado pelo navegador não muda.
+Tudo aqui trabalha numa CÓPIA enviada ao modelo; o histórico guardado (no navegador ou na sessão) não muda.
 """
 import json
 import re
@@ -59,6 +59,18 @@ def _collect_actions(msgs):
             a = unresolved.pop(0)
             a["ok"], a["detail"] = action_outcome(m.get("content"))
     return actions
+
+
+def trim_incomplete(turn):
+    """Descarta no fim do turno uma chamada de tool sem todos os resultados (ex.: o pedido parou no meio).
+    Mesma regra do trimIncomplete do navegador; o servidor aplica nas sessões."""
+    for i in range(len(turn) - 1, -1, -1):
+        calls = turn[i].get("tool_calls")
+        if not isinstance(calls, list):
+            continue
+        results = sum(1 for m in turn[i + 1:] if m.get("role") == "tool")
+        return list(turn[:i]) if results < len(calls) else list(turn)
+    return list(turn)
 
 
 def attribute_tool_results(msgs):

@@ -15,7 +15,7 @@ Sem dependências além do Python 3.8+.
 
 - `server.py` serve a UI e expõe `/api/chat` (stream de eventos SSE) e `/api/approve`.
 - `agent.py` tem o loop: chama o modelo → executa as tools pedidas → devolve os resultados → repete até o modelo responder sem tools (máx. 25 passos, uma tool por passo).
-- O histórico (incluindo chamadas e resultados de tools) fica no `localStorage` do navegador e é reenviado a cada mensagem. O raciocínio (`<think>`) não entra no contexto.
+- O histórico (incluindo chamadas e resultados de tools) fica no `localStorage` do navegador e é reenviado a cada mensagem. O raciocínio (`<think>`) não entra no contexto. O servidor já guarda conversas como **sessões** (veja [Sessões (API)](#sessões-api)); a interface passa a usá-las na etapa E3.
 
 ## Modelos com o Heretic já aplicado
 
@@ -67,7 +67,7 @@ profiles/Luna/model.txt         (opcional) modelo do Ollama que este perfil usa;
 | `show_image` | mostra uma imagem na conversa (largura, altura, alinhamento, legenda à escolha do modelo) | não |
 | `run_command` | roda um comando de shell (timeout 60s; 300s com sudo) | **sim**, botão Permitir/Negar na UI |
 
-As tools de arquivo ficam restritas ao workspace (`./workspace`). **`run_command` não é um sandbox:** o comando roda com as suas permissões e só começa no workspace. Por isso a confirmação vem ligada; só use `AUTO_APPROVE=1` dentro de um container/VM.
+As tools de arquivo ficam restritas ao workspace (`./workspace`; numa sessão, à pasta da sessão). **`run_command` não é um sandbox:** o comando roda com as suas permissões e só começa no workspace. Por isso a confirmação vem ligada; só use `AUTO_APPROVE=1` dentro de um container/VM.
 
 ## Internet
 
@@ -95,7 +95,7 @@ O template de chat do Qwen3 entrega o resultado de cada tool (`role: "tool"`) co
 
 Apaga o histórico guardado no navegador, o indicador de contexto e **invalida na hora qualquer pedido em andamento**: o que um pedido interrompido ainda estiver processando não entra na conversa nova (antes, clicar em "Nova conversa" enquanto o agente trabalhava fazia as mensagens do pedido antigo caírem no histórico novo, sem aparecer na tela). Com duas abas abertas, apagar numa recarrega a outra.
 
-Não é apagado, de propósito: a **pasta de trabalho** (`workspace/`: arquivos que o agente criou continuam lá, e ele pode listá-los e mencioná-los), os **perfis** (personalidade, foto, modelo) e o **prompt de sistema** global. O servidor não guarda conversa nenhuma, e o Ollama é chamado sem estado a cada mensagem (o cache de contexto dele só acelera, não carrega conteúdo de uma conversa para outra).
+Não é apagado, de propósito: a **pasta de trabalho** (`workspace/`: arquivos que o agente criou continuam lá, e ele pode listá-los e mencioná-los), os **perfis** (personalidade, foto, modelo) e o **prompt de sistema** global. O `/api/chat` que a interface usa hoje não guarda conversa nenhuma no servidor (as sessões da API acima ainda não são usadas pela interface), e o Ollama é chamado sem estado a cada mensagem (o cache de contexto dele só acelera, não carrega conteúdo de uma conversa para outra).
 
 ## Raciocínio
 
@@ -163,16 +163,57 @@ Marcando **Modo bypass** na UI, cada `run_command` passa antes por uma segunda c
 
 Por padrão usa o mesmo modelo (sem custo extra de VRAM); `VALIDATOR_MODEL` permite usar outro. O validador é uma heurística, **não uma barreira de segurança**: um 8B pode errar, e o texto do comando pode tentar enganá-lo (prompt injection). Combine com o Docker antes de confiar nele sem supervisão. O veredito só aparece ao vivo; ao recarregar a página ele não é restaurado.
 
+## Sessões (API)
+
+Como no Claude Code, cada **sessão** é uma conversa ligada a uma **pasta de trabalho**, e o histórico vive no servidor. Por enquanto só a API existe: **a interface continua usando o `POST /api/chat` sem estado (histórico no navegador) e passa a usar as sessões na etapa E3.** O `/api/chat` continua existindo depois disso, por compatibilidade.
+
+**Modelo de dados.** Cada sessão é uma pasta em `sessions/` (mude com `SESSIONS_DIR`; fica fora do git):
+
+```
+sessions/20261013-205012-ab12cd/meta.json      {"id", "title", "folder", "created", "updated", "messages"}
+sessions/20261013-205012-ab12cd/history.json   lista de mensagens no formato do /api/chat ({role, content, tool_calls?, tool_name?})
+```
+
+- O `id` é a data-hora UTC da criação mais 6 hex aleatórios: ordena no tempo e só tem dígitos, hífen e `a-f`. Todo id vindo de fora passa por uma regex estrita e precisa cair direto dentro de `sessions/`; qualquer outra coisa é recusada (400).
+- `created`/`updated` são ISO 8601 em UTC com microssegundos (`2026-10-13T20:50:12.123456+00:00`). `messages` é a contagem de mensagens do histórico. As respostas da API incluem também `busy` (há um pedido em andamento).
+- Toda escrita é atômica (arquivo temporário na mesma pasta + `os.replace`): uma queda no meio deixa o arquivo antigo inteiro, nunca metade.
+
+**Pasta da sessão (`folder`).**
+- Sem pasta informada: cria uma pasta **nova** em `WORKSPACE/<slug do título>` (ou `sessao`), com sufixo `-2`, `-3`… se o nome já existir.
+- Informada: aceita `~`, precisa ser absoluta e é normalizada (links e `..` resolvidos). São recusadas a raiz do sistema (`/`), a sua pasta pessoal inteira (`~`), qualquer coisa dentro de `SESSIONS_DIR` e um caminho que exista e não seja pasta. Se não existir, é criada (com os pais).
+- Várias sessões podem usar a mesma pasta. As tools de arquivo ficam confinadas a ela (a mesma checagem `_safe_path` do workspace), e `run_command` começa nela.
+- **Apagar uma sessão apaga só `sessions/<id>`, nunca a pasta de trabalho.**
+
+**Endpoints** (todos com a mesma trava de origem do resto da API; erros como `{"error": "..."}` em português):
+
+| método e caminho | corpo | resposta |
+|---|---|---|
+| `GET /api/sessions` | | `{"sessions": [meta...]}`, por `updated` decrescente |
+| `POST /api/sessions` | `{title?, folder?, history?}` | 201 com a meta; 400 se algo for inválido |
+| `GET /api/sessions/<id>` | | `{"meta", "history"}`; 404 se não existe |
+| `PUT /api/sessions/<id>` | `{title}` | renomeia (uma linha, até 120 caracteres; vazio = título automático no próximo pedido) |
+| `DELETE /api/sessions/<id>` | | apaga a sessão; 409 se houver pedido em andamento |
+| `POST /api/sessions/<id>/chat` | `{message, profile?, bypass?, review?, think?, model?}` | o mesmo stream SSE do `/api/chat` |
+
+O `history` do `POST /api/sessions` serve só para importar a conversa antiga do navegador: precisa ser uma lista de mensagens com `role` `user`, `assistant` ou `tool` e `content` texto, até 2 MB.
+
+**Como o chat de uma sessão grava o histórico.**
+- O servidor carrega o histórico, acrescenta a mensagem do usuário e grava antes de chamar o modelo, que roda com a pasta da sessão como workspace. Perfil, modelo, raciocínio, revisão, bypass, aprovação de comandos e sudo funcionam igual ao `/api/chat` (é o mesmo código).
+- **Gravação incremental:** cada mensagem completa (resposta do assistente, chamada de tool, resultado de tool) é gravada **antes** de ir para o cliente. Se o navegador fechar a conexão ("Parar", troca de sessão, aba fechada), o que já terminou está salvo.
+- **No fim** (inclusive numa desconexão ou erro), sai do fim do histórico qualquer chamada de tool sem todos os resultados, como o navegador já fazia. Se o pedido terminou com erro sem nenhuma mensagem completa, a pergunta também sai (pergunta sem resposta não fica no contexto). Uma desconexão não conta como erro: a pergunta fica.
+- Se a sessão não tem título, ela ganha o começo da primeira mensagem (até 60 caracteres, numa linha).
+- **Um pedido por vez em cada sessão:** um segundo `POST .../chat` na mesma sessão enquanto o primeiro roda recebe **409** sem abrir o stream (o mesmo vale para apagar a sessão). Sessões diferentes rodam em paralelo. Renomear durante um pedido é permitido.
+
 ## Configuração (variáveis de ambiente)
 
-`OLLAMA_URL` (`http://localhost:11434`), `MODEL` (`qwen3:8b`), `NUM_CTX` (`8192`), `THINK` (`1`; `0` desliga o raciocínio), `WORKSPACE` (`./workspace`), `PROFILES_DIR` (`./profiles`), `AUTO_APPROVE` (`0`), `VALIDATOR_MODEL` (= `MODEL`), `WEB` (`1`), `SEARXNG_URL`, `HOST`, `PORT`.
+`OLLAMA_URL` (`http://localhost:11434`), `MODEL` (`qwen3:8b`), `NUM_CTX` (`8192`), `THINK` (`1`; `0` desliga o raciocínio), `WORKSPACE` (`./workspace`; também é onde nascem as pastas novas de sessão), `PROFILES_DIR` (`./profiles`), `SESSIONS_DIR` (`./sessions`), `AUTO_APPROVE` (`0`), `VALIDATOR_MODEL` (= `MODEL`), `WEB` (`1`), `SEARXNG_URL`, `HOST`, `PORT`.
 
 `NUM_CTX` importa: o padrão do Ollama é 4096 tokens, pouco para loops de agente. Em 8 GB de VRAM, 12288 com o Qwen3 8B Q4 já joga parte do modelo na CPU (confira a coluna `PROCESSOR` do `ollama ps`, o ideal é `100% GPU`), por isso o padrão é 8192. Com `OLLAMA_FLASH_ATTENTION=1` e `OLLAMA_KV_CACHE_TYPE=q8_0` no serviço do Ollama dá para subir o contexto.
 
 ## Testes
 
 ```bash
-python3 -m unittest discover -s tests   # backend (tools, agente, perfis, servidor)
+python3 -m unittest discover -s tests   # backend (tools, agente, perfis, sessões, servidor)
 node --test tests/markdown.test.mjs      # renderizador de Markdown
 ```
 

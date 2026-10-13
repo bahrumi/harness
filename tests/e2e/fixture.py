@@ -9,6 +9,7 @@ from pathlib import Path
 
 import profiles
 import server
+import sessions
 import systemprompt
 
 try:
@@ -90,7 +91,7 @@ class FakeOllama:
 
 
 # atributos do módulo `server` lidos no import e trocados durante o teste
-_PATCHED = ("OLLAMA_URL", "WORKSPACE", "PROFILES", "SYSTEM_PROMPT", "AUTO_APPROVE", "HOST", "WEB")
+_PATCHED = ("OLLAMA_URL", "WORKSPACE", "PROFILES", "SESSIONS", "SYSTEM_PROMPT", "AUTO_APPROVE", "HOST", "WEB")
 
 
 class HarnessServer:
@@ -107,6 +108,8 @@ class HarnessServer:
         server.OLLAMA_URL = self.ollama_url
         server.WORKSPACE = self.workspace.resolve()
         server.PROFILES = profiles.Profiles(root / "profiles")
+        self.sessions_dir = root / "sessions"
+        server.SESSIONS = sessions.Sessions(self.sessions_dir, server.WORKSPACE)
         server.SYSTEM_PROMPT = systemprompt.SystemPrompt(root / "system_prompt.md")
         server.AUTO_APPROVE = self.auto_approve
         server.HOST = "127.0.0.1"

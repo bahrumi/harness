@@ -5,12 +5,13 @@ Sem dependências externas. Configuração por variáveis de ambiente:
   MODEL         modelo                 (padrão: qwen3:8b)
   NUM_CTX       janela de contexto     (padrão: 8192) 
   THINK         0 desliga o raciocínio por padrão; a UI manda o escolhido a cada mensagem (padrão: 1)
-  WORKSPACE     pasta das tools        (padrão: ./workspace)
+  WORKSPACE     pasta das tools no /api/chat sem estado e onde nascem as pastas novas de sessão (padrão: ./workspace)
   AUTO_APPROVE  1 executa comandos sem pedir confirmação (padrão: 0)
   VALIDATOR_MODEL modelo do modo bypass e do revisor de português (padrão: o mesmo de MODEL)
   WEB           0 desliga as tools de internet (padrão: 1)
   SEARXNG_URL   usa uma instância SearXNG na busca, em vez do DuckDuckGo
   PROFILES_DIR  pasta dos perfis       (padrão: ./profiles)
+  SESSIONS_DIR  pasta das sessões (histórico e pasta de cada conversa) (padrão: ./sessions)
   SYSTEM_PROMPT_FILE  prompt de sistema personalizado (padrão: ./system_prompt.md; sem o arquivo vale o padrão do projeto)
   HOST / PORT   onde servir            (padrão: 127.0.0.1:8000)
 """
@@ -29,6 +30,7 @@ from agent import DEFAULT_SYSTEM_PROMPT, available_tools, run_turn, uses_sudo
 from reviewer import review_text
 from systemprompt import SystemPrompt, SystemPromptError
 from profiles import KEEP, Profiles, ProfileError
+from sessions import SessionBusy, SessionError, SessionNotFound, Sessions
 from validator import validate_command
 
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434").rstrip("/")
@@ -44,6 +46,7 @@ HOST = os.environ.get("HOST", "127.0.0.1")
 PORT = int(os.environ.get("PORT", "8000"))
 INDEX = Path(__file__).parent / "static" / "index.html"
 PROFILES = Profiles(os.environ.get("PROFILES_DIR") or Path(__file__).parent / "profiles")
+SESSIONS = Sessions(os.environ.get("SESSIONS_DIR") or Path(__file__).parent / "sessions", WORKSPACE)
 SYSTEM_PROMPT = SystemPrompt(os.environ.get("SYSTEM_PROMPT_FILE") or Path(__file__).parent / "system_prompt.md")
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 APPROVAL_TIMEOUT = 300
@@ -143,12 +146,48 @@ class Handler(BaseHTTPRequestHandler):
         except ProfileError as e:
             self._send(400, json.dumps({"error": str(e)}).encode())
 
+    def _session_path(self):
+        """/api/sessions[/<id>[/chat]] -> (id, sub) ou None. O id é validado pela Sessions."""
+        parts = urllib.parse.urlsplit(self.path).path.split("/")
+        if parts[:3] != ["", "api", "sessions"] or len(parts) > 5:
+            return None
+        sid = urllib.parse.unquote(parts[3]) if len(parts) > 3 else ""
+        return sid, (parts[4] if len(parts) > 4 else "")
+
+    def _session_error(self, e):
+        status = 404 if isinstance(e, SessionNotFound) else 409 if isinstance(e, SessionBusy) else 400
+        self._send(status, json.dumps({"error": str(e)}).encode())
+
+    def _json_object(self):
+        """Corpo JSON que precisa ser um objeto; senão responde 400 e devolve None."""
+        try:
+            data = self._json_body()
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            self._send(400, json.dumps({"error": "corpo inválido (esperava um objeto JSON)"}).encode())
+            return None
+        return data
+
+    def _session_get(self, sid, sub):
+        if sub:
+            return self._send(404, b'{"error":"not found"}')
+        try:
+            if not sid:
+                return self._send(200, json.dumps({"sessions": SESSIONS.list()}).encode())
+            self._send(200, json.dumps(SESSIONS.get(sid)).encode())
+        except SessionError as e:
+            self._session_error(e)
+
     def do_GET(self):
         if not self._allowed():
             return
         route = self._profile_path()
+        session = self._session_path()
         if route:
             self._profile_get(*route)
+        elif session:
+            self._session_get(*session)
         elif self.path in ("/", "/index.html"):
             self._send(200, INDEX.read_bytes(), "text/html; charset=utf-8")
         elif self.path == "/markdown.js":
@@ -160,7 +199,8 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/system-prompt":
             self._send(200, self._system_prompt_json())
         elif self.path == "/api/config":
-            self._send(200, json.dumps({"model": MODEL, "workspace": str(WORKSPACE), "profiles_dir": str(PROFILES.root)}).encode())
+            self._send(200, json.dumps({"model": MODEL, "workspace": str(WORKSPACE), "workspace_root": str(SESSIONS.workspace_root),
+                                        "profiles_dir": str(PROFILES.root)}).encode())
         else:
             self._send(404, b'{"error":"not found"}')
 
@@ -175,6 +215,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, b'{"error":"corpo invalido"}')
             except SystemPromptError as e:
                 return self._send(400, json.dumps({"error": str(e)}).encode())
+        session = self._session_path()
+        if session:
+            if not session[0] or session[1]:
+                return self._send(404, b'{"error":"not found"}')
+            data = self._json_object()
+            if data is None:
+                return
+            if "title" not in data:
+                return self._send(400, json.dumps({"error": "informe o título"}).encode())
+            try:
+                return self._send(200, json.dumps(SESSIONS.rename(session[0], data["title"])).encode())
+            except SessionError as e:
+                return self._session_error(e)
         route = self._profile_path()
         if not route or not route[0] or route[1]:
             return self._send(404, b'{"error":"not found"}')
@@ -194,6 +247,15 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         if not self._allowed():
             return
+        session = self._session_path()
+        if session:
+            if not session[0] or session[1]:
+                return self._send(404, b'{"error":"not found"}')
+            try:
+                SESSIONS.delete(session[0])
+                return self._send(200, b"{}")
+            except SessionError as e:
+                return self._session_error(e)
         route = self._profile_path()
         if not route or not route[0] or route[1]:
             return self._send(404, b'{"error":"not found"}')
@@ -232,9 +294,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._allowed():
             return
+        session = self._session_path()
+        if session:
+            return self._session_post(*session)
         try:
             data = self._json_body()
         except ValueError:
+            return self._send(400, b'{"error":"corpo invalido"}')
+        if not isinstance(data, dict):
             return self._send(400, b'{"error":"corpo invalido"}')
         if self.path == "/api/approve":
             entry = pending.get(data.get("id"))
@@ -247,7 +314,38 @@ class Handler(BaseHTTPRequestHandler):
             return self._chat(data)
         self._send(404, b'{"error":"not found"}')
 
+    def _session_post(self, sid, sub):
+        data = self._json_object()
+        if data is None:
+            return
+        if not sid and not sub:
+            try:
+                return self._send(201, json.dumps(SESSIONS.create(data.get("title"), data.get("folder"), data.get("history"))).encode())
+            except SessionError as e:
+                return self._session_error(e)
+        if not sid or sub != "chat":
+            return self._send(404, b'{"error":"not found"}')
+        message = data.get("message")
+        if not isinstance(message, str) or not message.strip():
+            return self._send(400, json.dumps({"error": "mensagem vazia ou inválida"}).encode())
+        try:
+            turn = SESSIONS.begin_turn(sid, message)      # 409 aqui, antes de abrir o stream
+        except SessionError as e:
+            return self._session_error(e)
+        failed = True
+        try:
+            failed = self._stream_turn(data, list(turn.history), turn.folder, record=turn.record)
+        finally:
+            turn.finish(failed)                         # também quando o cliente desconectou: grava só o que estava completo
+
     def _chat(self, data):
+        """POST /api/chat sem estado: o navegador manda o histórico inteiro e as tools usam o WORKSPACE."""
+        self._stream_turn(data, data["messages"], WORKSPACE)
+
+    def _stream_turn(self, data, history, workspace, record=None) -> bool:
+        """Roda um pedido e escreve o stream SSE. `record(mensagem)` é chamado com cada mensagem completa ANTES de
+        ela ir para o cliente (uma desconexão não perde o que já terminou). Devolve True se o pedido terminou com
+        erro (evento `error`); uma desconexão do cliente não conta como erro, como no navegador."""
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
@@ -256,8 +354,14 @@ class Handler(BaseHTTPRequestHandler):
         profile = data.get("profile")
         model = PROFILES.model(profile) or data.get("model") or MODEL          # o modelo do perfil vence
         side = side_model(model)
+        failed = False
 
         def emit(event):
+            nonlocal failed
+            if event.get("type") == "message" and record:
+                record(event["message"])
+            elif event.get("type") == "error":
+                failed = True
             self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
             self.wfile.flush()
 
@@ -267,7 +371,7 @@ class Handler(BaseHTTPRequestHandler):
                 return True, "", None
             verdict, reason = None, ""
             if data.get("bypass") and not sudo:
-                verdict, reason = validate_command(lambda m, sc: validator_chat(m, sc, side), str(args.get("command", "")), str(WORKSPACE))
+                verdict, reason = validate_command(lambda m, sc: validator_chat(m, sc, side), str(args.get("command", "")), str(workspace))
                 emit({"type": "validation", "verdict": verdict, "reason": reason})
                 if verdict == "safe":
                     return True, "", None
@@ -285,23 +389,24 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 pending.pop(aid, None)
 
-        WORKSPACE.mkdir(parents=True, exist_ok=True)
         try:
-            run_turn(data["messages"], ollama_stream(model, data.get("think")), emit, approve, WORKSPACE,
+            workspace.mkdir(parents=True, exist_ok=True)
+            run_turn(history, ollama_stream(model, data.get("think")), emit, approve, workspace,
                      tools=available_tools(WEB), personality=PROFILES.personality(data.get("profile")), num_ctx=NUM_CTX,
                      system_template=SYSTEM_PROMPT.custom(),
                      reviewer=(lambda text: review_text(lambda m, sc: validator_chat(m, sc, side), text)) if data.get("review") else None)
         except (BrokenPipeError, ConnectionResetError):
-            return  # navegador cancelou
+            return failed  # navegador cancelou
         except Exception as e:
             try:
                 emit({"type": "error", "message": str(e)})
             except OSError:
-                return
+                return True
         try:
             emit({"type": "done"})
         except OSError:
             pass
+        return failed
 
     def log_message(self, fmt, *args):
         pass
@@ -309,5 +414,5 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     print(f"Agente em http://{HOST}:{PORT}  ->  {OLLAMA_URL}  (modelo {MODEL}, ctx {NUM_CTX})")
-    print(f"Workspace: {WORKSPACE}  |  confirmação de comandos: {'desligada' if AUTO_APPROVE else 'ligada'}")
+    print(f"Sessões: {SESSIONS.root}  |  Workspace: {WORKSPACE}  |  confirmação de comandos: {'desligada' if AUTO_APPROVE else 'ligada'}")
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

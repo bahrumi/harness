@@ -7,7 +7,7 @@ Status: ✅ feito · 🔄 em andamento · ⏳ pendente
 | # | Etapa | Status |
 |---|---|---|
 | E1 | Autoria das ações + infraestrutura de testes e2e | ✅ |
-| E2 | Sessões no servidor (histórico e pasta por sessão) | ⏳ |
+| E2 | Sessões no servidor (histórico e pasta por sessão) | ✅ |
 | E3 | Sessões na interface (barra lateral) | ⏳ |
 | E4 | AGENTS.md (memória do projeto, por pasta) | ⏳ |
 | E5 | Ferramentas de código (`edit_file`, `search`, leitura por linhas) | ⏳ |
@@ -81,6 +81,15 @@ Status: ✅ feito · 🔄 em andamento · ⏳ pendente
 - O título padrão é o começo da primeira mensagem do usuário.
 
 **Pronto quando:** testes da API, incluindo nomes e caminhos inválidos, pedido concorrente com 409, desconexão no meio gravando só mensagens completas, e as tools confinadas à pasta da sessão. README atualizado.
+
+**Como ficou (decisões além do texto acima):**
+- `id` = `AAAAMMDD-HHMMSS-xxxxxx` (data-hora UTC + 6 hex); `created`/`updated` em ISO 8601 UTC com microssegundos.
+- `meta.json` também guarda `messages` (contagem, para a listagem não ler todos os históricos); as respostas da API trazem `busy`.
+- Pasta informada aceita `~`; além de `/`, home e `SESSIONS_DIR`, recusa um caminho que exista e não seja pasta. Sem pasta: pasta nova em `WORKSPACE/<slug>` com sufixos `-2`, `-3`…
+- A pasta de `meta.json` é revalidada a cada pedido (o arquivo pode ser editado à mão).
+- Uma desconexão do cliente não conta como erro: a pergunta fica no histórico (como no navegador); só um erro sem nenhuma mensagem completa a remove.
+- `DELETE` também recebe 409 durante um pedido; `PUT` (renomear) é permitido.
+- `GET /api/config` traz `workspace_root` (onde nascem as pastas novas) para a E3.
 
 ## E3. Sessões na interface
 
