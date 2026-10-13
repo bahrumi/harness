@@ -41,6 +41,26 @@ class WebTests(unittest.TestCase):
         self.assertTrue(out.endswith("conteudo"))
 
 
+class EnvironmentTests(unittest.TestCase):
+    def test_parse_os_release(self):
+        text = 'NAME="Arch Linux"\nPRETTY_NAME="Arch Linux"\nID=arch\n'
+        self.assertEqual(agent.parse_os_release(text), "Arch Linux")
+        self.assertEqual(agent.parse_os_release("ID=x"), "")
+
+    def test_prompt_names_real_system_and_package_manager(self):
+        agent.environment_info.cache_clear()
+        text = 'PRETTY_NAME="Arch Linux"\n'
+        with mock.patch.object(Path, "read_text", return_value=text), \
+             mock.patch.object(agent.shutil, "which", side_effect=lambda n: "/usr/bin/" + n if n in ("pacman", "gcc") else None):
+            prompt = agent.system_prompt(Path("/w"))
+        agent.environment_info.cache_clear()
+        self.assertIn("Arch Linux", prompt)
+        self.assertIn("pacman -S --noconfirm", prompt)
+        self.assertNotIn("apt-get install", prompt)
+        self.assertIn("gcc", prompt)
+        self.assertIn("Nunca devolva uma lista de comandos", prompt)
+
+
 class SudoTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
