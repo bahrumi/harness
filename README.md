@@ -40,6 +40,6 @@ Por padrão usa o mesmo modelo (sem custo extra de VRAM); `VALIDATOR_MODEL` perm
 
 ## Configuração (variáveis de ambiente)
 
-`OLLAMA_URL` (`http://localhost:11434`), `MODEL` (`qwen3:8b`), `NUM_CTX` (`12288`), `THINK` (`1`; `0` desliga o raciocínio), `WORKSPACE` (`./workspace`), `AUTO_APPROVE` (`0`), `VALIDATOR_MODEL` (= `MODEL`), `HOST`, `PORT`.
+`OLLAMA_URL` (`http://localhost:11434`), `MODEL` (`qwen3:8b`), `NUM_CTX` (`8192`), `THINK` (`1`; `0` desliga o raciocínio), `WORKSPACE` (`./workspace`), `AUTO_APPROVE` (`0`), `VALIDATOR_MODEL` (= `MODEL`), `HOST`, `PORT`.
 
-`NUM_CTX` importa: o padrão do Ollama é 4096 tokens, pouco para loops de agente. Em 8 GB de VRAM, 12288 com o Qwen3 8B Q4 cabe por pouco; reduza se o Ollama começar a usar a CPU.
+`NUM_CTX` importa: o padrão do Ollama é 4096 tokens, pouco para loops de agente. Em 8 GB de VRAM, 12288 com o Qwen3 8B Q4 já joga parte do modelo na CPU (confira a coluna `PROCESSOR` do `ollama ps`, o ideal é `100% GPU`), por isso o padrão é 8192. Com `OLLAMA_FLASH_ATTENTION=1` e `OLLAMA_KV_CACHE_TYPE=q8_0` no serviço do Ollama dá para subir o contexto.

@@ -3,7 +3,7 @@
 Sem dependências externas. Configuração por variáveis de ambiente:
   OLLAMA_URL    base da API            (padrão: http://localhost:11434)
   MODEL         modelo                 (padrão: qwen3:8b)
-  NUM_CTX       janela de contexto     (padrão: 12288)
+  NUM_CTX       janela de contexto     (padrão: 8192) 
   THINK         0 desliga o raciocínio (padrão: 1)
   WORKSPACE     pasta das tools        (padrão: ./workspace)
   AUTO_APPROVE  1 executa comandos sem pedir confirmação (padrão: 0)
@@ -24,7 +24,7 @@ from validator import validate_command
 
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434").rstrip("/")
 MODEL = os.environ.get("MODEL", "qwen3:8b")
-NUM_CTX = int(os.environ.get("NUM_CTX", "12288"))
+NUM_CTX = int(os.environ.get("NUM_CTX", "8192"))
 THINK = os.environ.get("THINK", "1") != "0"
 WORKSPACE = Path(os.environ.get("WORKSPACE", Path(__file__).parent / "workspace")).resolve()
 AUTO_APPROVE = os.environ.get("AUTO_APPROVE", "0") == "1"
