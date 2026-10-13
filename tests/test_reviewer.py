@@ -92,7 +92,7 @@ class RunTurnReviewTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             agent.run_turn([{"role": "user", "content": "x"}], stream, events.append, lambda n, a: (True, "", None), Path(d),
                            reviewer=reviewer_fn)
-        return events
+        return [e for e in events if e["type"] != "usage"]   # o evento de uso do contexto tem testes próprios
 
     def test_final_reply_is_revised_and_the_history_keeps_the_revised_text(self):
         seen = []

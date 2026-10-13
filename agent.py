@@ -12,6 +12,7 @@ import urllib.parse
 from pathlib import Path
 
 import web
+from context import compact_history, estimate_tokens, fit_context, state_block
 from concurrent.futures import ThreadPoolExecutor
 
 MAX_OUTPUT = 8000
@@ -338,6 +339,11 @@ DEFAULT_SYSTEM_PROMPT = """Você é um agente que EXECUTA tarefas na máquina do
 Ambiente real (não presuma outro sistema):
 {environment}
 
+Como ler a conversa:
+- A ÚLTIMA mensagem do usuário, marcada como "Pedido atual", é o que você deve responder agora. As mensagens anteriores são de pedidos já tratados: servem só de contexto. Não responda de novo a elas, não refaça o que já foi feito e não repita comandos já executados, a menos que o pedido atual peça.
+- Respostas antigas podem terminar com "[Ações executadas nesta resposta: ...]": é um resumo do que foi feito (✓ deu certo, ✗ falhou). Se precisar do conteúdo completo, rode a tool de novo.
+- Ao final do seu prompt, se existir, a seção "Estado do pedido atual" lista o que você já fez neste pedido e o que falhou. Use-a para saber em que etapa está e não repita uma tentativa que falhou do mesmo jeito.
+
 Como trabalhar:
 - Faça você mesmo. Nunca devolva uma lista de comandos para o usuário rodar: rode-os com run_command.
 - Use as ferramentas pelo mecanismo de tool call; nunca escreva uma chamada como texto (`<image>`, `<tool_call>`, JSON solto): texto não executa nada.
@@ -379,6 +385,10 @@ def needs_fresh_info(text: str) -> bool:
     return bool(FRESH_RE.search(text or "")) and not NOT_FRESH_RE.search(text or "")
 
 
+CURRENT_MARK = ("### Pedido atual do usuário (responda a ESTE; as mensagens acima são de pedidos já tratados "
+                "e servem só de contexto)\n")
+
+
 def fresh_hint(now=None) -> str:
     return ("\n\n[Aviso do sistema, não escrito pelo usuário: esta pergunta depende de informação atual. "
             + now_line(now) + ". Seu conhecimento de treinamento está desatualizado, então NÃO responda de memória: "
@@ -401,7 +411,7 @@ def system_prompt(workspace: Path, personality: str = None, now=None) -> str:
     return text
 
 
-def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 25, tools=None, personality=None, reviewer=None):
+def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 25, tools=None, personality=None, reviewer=None, num_ctx: int = 8192):
     """Roda um turno do agente.
 
     history  mensagens anteriores (user/assistant/tool)
@@ -411,16 +421,26 @@ def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 2
     tools    lista de tools oferecidas ao modelo (padrão: todas)
     personality  texto de personalidade do perfil escolhido (opcional); é a única parte do perfil que o modelo recebe
     reviewer     callable(texto) -> (texto_revisado, correções); revisa o português da resposta final (opcional)
+    num_ctx      janela de contexto do modelo, em tokens: a conversa é compactada para caber nela
     """
     tools = TOOLS if tools is None else tools
     offered = {t["function"]["name"] for t in tools}
     fixes_left = 2
-    msgs = [{"role": "system", "content": system_prompt(workspace, personality)}, *history]
-    if msgs[-1]["role"] == "user" and "web_search" in offered and needs_fresh_info(msgs[-1]["content"]):
-        msgs[-1] = {**msgs[-1], "content": msgs[-1]["content"] + fresh_hint()}
+    base_system = system_prompt(workspace, personality)
+    seen_urls = known_urls(history)                    # URLs de TODO o histórico (a compactação some com os resultados antigos)
+    msgs = [{"role": "system", "content": base_system}, *compact_history(history)]
+    request_text = ""
+    if msgs[-1]["role"] == "user":
+        request_text = msgs[-1]["content"]
+        mark = CURRENT_MARK if len(msgs) > 2 else ""
+        hint = fresh_hint() if "web_search" in offered and needs_fresh_info(request_text) else ""
+        msgs[-1] = {**msgs[-1], "content": mark + request_text + hint}
     for _ in range(max_steps):
         content, thinking, calls = "", "", []
-        for chunk in stream(msgs, tools):
+        msgs[0] = {"role": "system", "content": base_system + state_block(msgs, request_text)}
+        send, compacted = fit_context(msgs, tools, num_ctx)
+        emit({"type": "usage", "tokens": estimate_tokens(send, tools), "num_ctx": num_ctx, "compacted": compacted})
+        for chunk in stream(send, tools):
             m = chunk.get("message", {})
             if m.get("thinking"):
                 thinking += m["thinking"]
@@ -456,7 +476,7 @@ def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 2
         emit({"type": "message", "message": reply})
         if not calls:
             # Imagens inline com URL que não carrega (modelos pequenos inventam URLs): devolve o erro e deixa corrigir.
-            bad = broken_images(reply["content"], known_urls(msgs)) if "show_image" in offered and fixes_left > 0 else []
+            bad = broken_images(reply["content"], seen_urls) if "show_image" in offered and fixes_left > 0 else []
             if not bad:
                 return
             fixes_left -= 1
@@ -467,6 +487,7 @@ def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 2
                       + "\nCorrija a resposta usando só URLs devolvidas por search_images ou pelo fetch_url (ou sem imagem)."}
             for m in (check, result):
                 msgs.append(m)
+                seen_urls |= known_urls([m])
                 emit({"type": "message", "message": m})
             continue
 
@@ -480,7 +501,7 @@ def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 2
                     args = {}
             if name not in offered:
                 result = f"Erro: tool desconhecida: {name}"
-            elif name == "show_image" and norm_url(str(args.get("url", ""))) not in known_urls(msgs):
+            elif name == "show_image" and norm_url(str(args.get("url", ""))) not in seen_urls:
                 result = UNKNOWN_URL_ERROR
             else:
                 allowed, note, password = approve(name, args) if name in NEEDS_APPROVAL else (True, "", None)
@@ -494,5 +515,6 @@ def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 2
                            "Faça uma por vez e confira o resultado antes da próxima.]")
             tool_msg = {"role": "tool", "tool_name": name, "content": result}
             msgs.append(tool_msg)
+            seen_urls |= known_urls([tool_msg])
             emit({"type": "message", "message": tool_msg})
     emit({"type": "error", "message": f"Limite de {max_steps} passos atingido."})

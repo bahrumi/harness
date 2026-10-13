@@ -125,6 +125,8 @@
   textarea { flex:1; resize:none; max-height:200px; font:inherit; color:var(--text); background:var(--bg);
              border:1px solid var(--border); border-radius:10px; padding:10px 12px; outline:none; }
   textarea:focus { border-color:var(--accent); }
+  .ctx { width:100%; font-size:12px; color:var(--muted); min-height:1.2em; }
+  .ctx.warn { color:#c98a1b; } .ctx.full { color:#c0475a; font-weight:600; }
   #send { background:var(--accent); border-color:var(--accent); color:#fff; padding:10px 16px; }
 </style>
 </head>
@@ -149,6 +151,7 @@
     <textarea id="input" rows="1" placeholder="Escreva uma mensagem… (Enter envia, Shift+Enter quebra linha)" autofocus></textarea>
     <button id="send" type="submit">Enviar</button>
   </div>
+  <div class="wrap"><div id="ctx" class="ctx" title="Estimativa do que vai para o modelo a cada mensagem. Quando a janela enche, o histórico antigo é compactado e depois descartado, e o modelo passa a esquecer o começo da conversa: nesse caso use Nova conversa."></div></div>
 </form>
 
 <dialog id="profDlg">
@@ -710,6 +713,12 @@ function trimIncomplete(turn) {
   return turn;
 }
 
+function showUsage(u) {                         // quanto da janela de contexto este pedido está usando (estimativa)
+  const el = $("ctx"), k = n => (n / 1000).toFixed(1) + "k", ratio = u.tokens / u.num_ctx;
+  el.textContent = `contexto ≈ ${k(u.tokens)} / ${k(u.num_ctx)} tokens` + (u.compacted ? " · histórico antigo compactado: se ele esquecer o começo, use Nova conversa" : "");
+  el.className = "ctx" + (u.compacted || ratio > 0.97 ? " full" : ratio > 0.8 ? " warn" : "");
+}
+
 function addReview(bubble, edits) {            // o que o revisor trocou: antes -> depois (motivo)
   const d = document.createElement("details"), sum = document.createElement("summary");
   d.className = "review";
@@ -780,6 +789,8 @@ async function send(text) {
       if (m.role === "assistant") cur = null;
     } else if (ev.type === "approval") {
       if (pending[0]) askApproval(ev, pending[0]);
+    } else if (ev.type === "usage") {
+      showUsage(ev);
     } else if (ev.type === "validation") {
       if (pending[0]) showValidation(ev, pending[0]);
     } else if (ev.type === "error") {
@@ -841,7 +852,7 @@ function autosize() { input.style.height = "auto"; input.style.height = Math.min
 input.addEventListener("input", autosize);
 $("clear").addEventListener("click", () => {
   if (controller) controller.abort();
-  history = []; save(); redraw(); input.focus();
+  history = []; save(); redraw(); $("ctx").textContent = ""; input.focus();
 });
 
 fetch("/api/config").then(r => r.json()).then(c => { model = c.model; $("model").textContent = c.model; $("profDir").textContent = c.profiles_dir || ""; }).catch(() => {});

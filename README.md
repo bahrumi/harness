@@ -56,6 +56,17 @@ As tools de arquivo ficam restritas ao workspace (`./workspace`). **`run_command
 
 `web_search` e `fetch_url` usam só a stdlib. `fetch_url` recusa localhost, redes privadas e link-local (inclusive em redirecionamentos), para o modelo não alcançar serviços da sua máquina ou rede. O texto que volta vem marcado como conteúdo não confiável, mas uma página maliciosa ainda pode tentar induzir o modelo: fique de olho nos blocos de tool. A URL em si pode carregar dados (`?x=...`), então use `WEB=0` para desligar as duas tools se isso for um risco para você. A busca do DuckDuckGo é um scraping e às vezes cai no anti-bot; nesse caso o erro sugere `SEARXNG_URL`.
 
+## Contexto: o que o modelo vê a cada mensagem
+
+O navegador guarda o histórico completo e o reenvia a cada mensagem, mas **o que chega ao modelo é uma cópia trabalhada** (`context.py`), porque uma lista plana com todos os turnos, comandos e saídas faz um modelo de 8B tratar tudo como pendente, perder o fio do que já executou e, com a janela de 8k cheia, ser cortado pelo Ollama sem aviso:
+
+- **Pedido atual marcado:** a última mensagem do usuário recebe o cabeçalho "Pedido atual do usuário (responda a ESTE; as mensagens acima são de pedidos já tratados e servem só de contexto)". O prompt fixo explica essa convenção.
+- **Turnos antigos compactados:** cada pedido já tratado vira pergunta + resposta final, sem as saídas completas das tools, com uma linha de resumo: `[Ações executadas nesta resposta: write_file a.cpp ✓ · run_command g++ a.cpp ✗ (exit 1: fatal error: ...)]`. Se o modelo precisar do conteúdo, roda a tool de novo.
+- **Estado do pedido atual:** a partir do segundo passo, o fim do prompt de sistema ganha uma seção gerada pelo sistema com o pedido e a lista numerada do que já foi executado neste pedido (ok ou FALHOU, com a primeira linha de erro), avisando para não repetir uma ação que falhou do mesmo jeito (e destacando as que falharam mais de uma vez). No pedido atual o modelo continua vendo as saídas completas.
+- **Janela sob controle:** antes de cada chamada o harness estima os tokens e, se passar de `NUM_CTX` menos uma reserva para a resposta, ele mesmo encurta saídas antigas do pedido atual, depois descarta os turnos mais antigos (com uma nota) e só por último encurta o que sobrou. O prompt de sistema e o pedido atual nunca saem.
+- **Indicador:** embaixo da caixa de texto aparece `contexto ≈ 5.1k / 8.2k tokens` (estimativa, 3 caracteres por token). Fica âmbar perto do limite e vermelho quando o histórico antigo foi compactado: nesse ponto o modelo pode esquecer o começo da conversa, e **Nova conversa** ajuda.
+- URLs de imagens achadas em turnos antigos continuam valendo, mesmo com os resultados compactados. O histórico guardado no navegador e as mensagens exibidas não mudam.
+
 ## Raciocínio
 
 O seletor **Raciocínio** no topo tem três modos (a escolha fica salva):

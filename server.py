@@ -247,7 +247,7 @@ class Handler(BaseHTTPRequestHandler):
         WORKSPACE.mkdir(parents=True, exist_ok=True)
         try:
             run_turn(data["messages"], ollama_stream(data.get("model") or MODEL, data.get("think")), emit, approve, WORKSPACE,
-                     tools=available_tools(WEB), personality=PROFILES.personality(data.get("profile")),
+                     tools=available_tools(WEB), personality=PROFILES.personality(data.get("profile")), num_ctx=NUM_CTX,
                      reviewer=(lambda text: review_text(validator_chat, text)) if data.get("review") else None)
         except (BrokenPipeError, ConnectionResetError):
             return  # navegador cancelou
