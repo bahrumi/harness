@@ -30,6 +30,8 @@ Antes das suas mensagens, o servidor envia ao modelo um prompt de sistema (`DEFA
 | `write_file` | cria/sobrescreve um arquivo no workspace | não |
 | `web_search` | busca na internet (DuckDuckGo, ou SearXNG com `SEARXNG_URL`) | não |
 | `fetch_url` | baixa uma página http(s) e devolve o texto | não |
+| `search_images` | busca imagens no Wikimedia Commons | não |
+| `show_image` | mostra uma imagem na conversa (largura, altura, alinhamento, legenda à escolha do modelo) | não |
 | `run_command` | roda um comando de shell (timeout 60s; 300s com sudo) | **sim**, botão Permitir/Negar na UI |
 
 As tools de arquivo ficam restritas ao workspace (`./workspace`). **`run_command` não é um sandbox:** o comando roda com as suas permissões e só começa no workspace. Por isso a confirmação vem ligada; só use `AUTO_APPROVE=1` dentro de um container/VM.
@@ -37,6 +39,16 @@ As tools de arquivo ficam restritas ao workspace (`./workspace`). **`run_command
 ## Internet
 
 `web_search` e `fetch_url` usam só a stdlib. `fetch_url` recusa localhost, redes privadas e link-local (inclusive em redirecionamentos), para o modelo não alcançar serviços da sua máquina ou rede. O texto que volta vem marcado como conteúdo não confiável, mas uma página maliciosa ainda pode tentar induzir o modelo: fique de olho nos blocos de tool. A URL em si pode carregar dados (`?x=...`), então use `WEB=0` para desligar as duas tools se isso for um risco para você. A busca do DuckDuckGo é um scraping e às vezes cai no anti-bot; nesse caso o erro sugere `SEARXNG_URL`.
+
+## Markdown e imagens
+
+As respostas do modelo são renderizadas como Markdown (títulos, listas, tabelas, citações, código com botão de copiar, links). O renderizador é próprio (`static/markdown.js`), sem dependências: todo texto é escapado, HTML cru do modelo nunca é interpretado e só links http(s) e `mailto:` viram links.
+
+Imagens:
+- **`show_image`** exibe uma imagem (PNG, JPEG, GIF ou WebP, até 8 MB) na conversa. O modelo escolhe `width` (px ou %), `height`, `align` (left/center/right) e `caption`. Ele não enxerga a imagem, só recebe as dimensões originais para decidir o tamanho. As URLs vêm de `search_images`, da lista de imagens que o `fetch_url` devolve ou de você.
+- No texto também funciona `![alt](url =300x)` (largura x altura em px ou %; em Markdown, `%` vale em relação à caixa da mensagem, então prefira px).
+- O navegador **nunca acessa a internet direto**: as imagens passam pelo servidor (`/api/image`), que usa as mesmas proteções do `fetch_url` (nada de rede interna), confere o conteúdo pelo cabeçalho do arquivo (não pelo `Content-Type`) e recusa SVG.
+- `WEB=0` desliga as tools de imagem e o proxy.
 
 ## sudo
 
@@ -67,5 +79,6 @@ Por padrão usa o mesmo modelo (sem custo extra de VRAM); `VALIDATOR_MODEL` perm
 ## Testes
 
 ```bash
-python3 -m unittest discover -s tests
+python3 -m unittest discover -s tests   # backend
+node --test tests/markdown.test.mjs      # renderizador de Markdown
 ```

@@ -16,11 +16,13 @@ import json
 import os
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import web
 from agent import DEFAULT_SYSTEM_PROMPT, available_tools, run_turn, uses_sudo
 from validator import validate_command
 
@@ -79,9 +81,11 @@ def validator_chat(messages, schema):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def _send(self, status, body, ctype="application/json"):
+    def _send(self, status, body, ctype="application/json", headers=()):
         self.send_response(status)
         self.send_header("Content-Type", ctype)
+        for k, v in headers:
+            self.send_header(k, v)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -92,11 +96,27 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path in ("/", "/index.html"):
             self._send(200, INDEX.read_bytes(), "text/html; charset=utf-8")
+        elif self.path == "/markdown.js":
+            self._send(200, (INDEX.parent / "markdown.js").read_bytes(), "application/javascript; charset=utf-8")
+        elif self.path.startswith("/api/image?"):
+            self._image()
         elif self.path == "/api/config":
             self._send(200, json.dumps({"model": MODEL, "workspace": str(WORKSPACE),
                                         "system_prompt": DEFAULT_SYSTEM_PROMPT}).encode())
         else:
             self._send(404, b'{"error":"not found"}')
+
+    def _image(self):
+        """Proxy de imagens: o navegador nunca fala direto com a internet; vale a mesma proteção do fetch_url."""
+        if not WEB:
+            return self._send(403, "tools de internet desligadas (WEB=0)".encode(), "text/plain; charset=utf-8")
+        url = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("u", [""])[0]
+        try:
+            img = web.fetch_image(url)
+        except web.WebError as e:
+            return self._send(502, str(e).encode(), "text/plain; charset=utf-8")
+        self._send(200, img.data, img.ctype, [("Cache-Control", "max-age=3600"), ("X-Content-Type-Options", "nosniff"),
+                                              ("Content-Security-Policy", "default-src 'none'; sandbox")])
 
     def do_POST(self):
         try:

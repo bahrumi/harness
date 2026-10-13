@@ -3,17 +3,21 @@
 fetch() recusa endereços internos (localhost, redes privadas, link-local) para o modelo não
 conseguir alcançar serviços da sua máquina/rede, e confere cada redirecionamento.
 """
+import collections
 import ipaddress
 import json
 import os
 import re
 import socket
+import struct
 import urllib.error
 import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
+from typing import NamedTuple
 
 UA = "Mozilla/5.0 (X11; Linux x86_64) harness-agent"
+WIKI_UA = "harness-agent/1.0 (https://github.com/neverevis/harness; hobby project)"  # a Wikimedia exige UA descritivo
 MAX_BYTES = 1_000_000
 TIMEOUT = 15
 SEARXNG_URL = os.environ.get("SEARXNG_URL", "").rstrip("/")
@@ -47,19 +51,22 @@ class _Redirect(urllib.request.HTTPRedirectHandler):
 _opener = urllib.request.build_opener(_Redirect)
 
 
-def _get(url: str, accept: str = "text/html,text/plain,application/json;q=0.9,*/*;q=0.5", data: dict = None):
+def _request(url: str, accept: str, data: dict = None, limit: int = MAX_BYTES, ua: str = UA):
     check_url(url)
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": accept},
+    req = urllib.request.Request(url, headers={"User-Agent": ua, "Accept": accept},
                                  data=urllib.parse.urlencode(data).encode() if data else None)
     try:
         with _opener.open(req, timeout=TIMEOUT) as r:
-            ctype = r.headers.get_content_type()
-            charset = r.headers.get_content_charset() or "utf-8"
-            raw = r.read(MAX_BYTES)
+            return r.headers.get_content_type(), r.headers.get_content_charset() or "utf-8", r.read(limit)
     except urllib.error.HTTPError as e:
         raise WebError(f"HTTP {e.code} em {url}") from None
     except (urllib.error.URLError, OSError) as e:
         raise WebError(f"falha ao acessar {url}: {e}") from None
+
+
+def _get(url: str, accept: str = "text/html,text/plain,application/json;q=0.9,*/*;q=0.5", data: dict = None,
+         ua: str = UA):
+    ctype, charset, raw = _request(url, accept, data, ua=ua)
     try:
         return ctype, raw.decode(charset, errors="replace")
     except LookupError:
@@ -100,13 +107,132 @@ def html_to_text(html: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
-def fetch(url: str) -> str:
+class _Imgs(HTMLParser):
+    SKIP = re.compile(r"logo|icon|sprite|pixel|avatar|badge|button|spacer|1x1", re.I)
+
+    def __init__(self, base):
+        super().__init__()
+        self.base, self.found = base, []
+
+    def handle_starttag(self, tag, attrs):
+        if tag != "img":
+            return
+        a = dict(attrs)
+        src = a.get("src") or a.get("data-src") or ""
+        if not src or src.startswith("data:") or self.SKIP.search(src) or urllib.parse.urlparse(src).path.lower().endswith(".svg"):
+            return
+        try:
+            if min(int(a.get("width") or 999), int(a.get("height") or 999)) < 64:
+                return
+        except ValueError:
+            pass
+        url = urllib.parse.urljoin(self.base, src)
+        if url.startswith(("http://", "https://")) and url not in [u for u, _ in self.found]:
+            self.found.append((url, " ".join((a.get("alt") or "").split())))
+
+
+def page_images(html: str, base: str, limit: int = 8) -> list:
+    p = _Imgs(base)
+    p.feed(html)
+    return p.found[:limit]
+
+
+def fetch_page(url: str):
+    """Devolve (texto, [(url_da_imagem, alt), ...])."""
     ctype, text = _get(url)
     if ctype in ("text/html", "application/xhtml+xml"):
-        return html_to_text(text)
+        return html_to_text(text), page_images(text, url)
     if ctype.startswith("text/") or ctype in ("application/json", "application/xml"):
-        return text
+        return text, []
     raise WebError(f"tipo de conteúdo não suportado: {ctype}")
+
+
+def fetch(url: str) -> str:
+    return fetch_page(url)[0]
+
+
+class Image(NamedTuple):
+    ctype: str
+    data: bytes
+    width: int
+    height: int
+
+
+MAX_IMAGE = 8_000_000
+_image_cache = collections.OrderedDict()
+
+
+def image_info(data: bytes):
+    """Lê tipo e dimensões pelo cabeçalho (PNG, GIF, JPEG, WebP). Devolve (tipo, w, h) ou None.
+    Não confia no Content-Type do servidor: o conteúdo é que decide."""
+    try:
+        if data[:8] == b"\x89PNG\r\n\x1a\n":
+            return ("image/png", *struct.unpack(">II", data[16:24]))
+        if data[:6] in (b"GIF87a", b"GIF89a"):
+            return ("image/gif", *struct.unpack("<HH", data[6:10]))
+        if data[:2] == b"\xff\xd8":
+            i = 2
+            while i + 9 < len(data):
+                if data[i] != 0xFF:
+                    i += 1
+                    continue
+                marker = data[i + 1]
+                if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7 or marker == 0xFF:
+                    i += 1 if marker == 0xFF else 2
+                    continue
+                if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+                    h, w = struct.unpack(">HH", data[i + 5:i + 9])
+                    return ("image/jpeg", w, h)
+                i += 2 + struct.unpack(">H", data[i + 2:i + 4])[0]
+        if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            kind = data[12:16]
+            if kind == b"VP8X":
+                return ("image/webp", 1 + int.from_bytes(data[24:27], "little"), 1 + int.from_bytes(data[27:30], "little"))
+            if kind == b"VP8L":
+                b = struct.unpack("<I", data[21:25])[0]
+                return ("image/webp", (b & 0x3FFF) + 1, ((b >> 14) & 0x3FFF) + 1)
+            if kind == b"VP8 ":
+                w, h = struct.unpack("<HH", data[26:30])
+                return ("image/webp", w & 0x3FFF, h & 0x3FFF)
+    except (struct.error, IndexError):
+        pass
+    return None
+
+
+def fetch_image(url: str) -> Image:
+    """Baixa uma imagem (com as mesmas proteções do fetch) e guarda num cache pequeno."""
+    if url in _image_cache:
+        _image_cache.move_to_end(url)
+        return _image_cache[url]
+    _, _, raw = _request(url, "image/png,image/jpeg,image/gif,image/webp,*/*;q=0.1", limit=MAX_IMAGE + 1,
+                         ua=WIKI_UA if "wikimedia.org" in url else UA)
+    if len(raw) > MAX_IMAGE:
+        raise WebError(f"imagem grande demais (mais de {MAX_IMAGE // 1_000_000} MB)")
+    info = image_info(raw)
+    if not info:
+        raise WebError("o endereço não é uma imagem PNG, JPEG, GIF ou WebP")
+    img = _image_cache[url] = Image(info[0], raw, info[1], info[2])
+    while len(_image_cache) > 16:
+        _image_cache.popitem(last=False)
+    return img
+
+
+def search_images(query: str, n: int = 6) -> str:
+    """Busca imagens no Wikimedia Commons (sem chave, sem anti-bot). Devolve miniaturas rasterizadas."""
+    params = {"action": "query", "generator": "search", "gsrnamespace": 6, "gsrsearch": query,
+              "gsrlimit": 12, "prop": "imageinfo", "iiprop": "url|size|mime", "iiurlwidth": 800, "format": "json"}
+    _, body = _get(f"https://commons.wikimedia.org/w/api.php?{urllib.parse.urlencode(params)}", "application/json", ua=WIKI_UA)
+    pages = sorted(json.loads(body).get("query", {}).get("pages", {}).values(), key=lambda p: p.get("index", 0))
+    out = []
+    for pg in pages:
+        info = (pg.get("imageinfo") or [{}])[0]
+        if info.get("mime") not in ("image/png", "image/jpeg", "image/gif", "image/webp") or not info.get("thumburl"):
+            continue
+        title = pg.get("title", "").removeprefix("File:")
+        out.append(f"{len(out) + 1}. {title} ({info.get('thumbwidth')}x{info.get('thumbheight')})\n{info['thumburl']}")
+    if not out:
+        raise WebError("nenhuma imagem encontrada para essa busca")
+    return "\n\n".join(out[:n])
 
 
 def _unwrap(href: str) -> str:

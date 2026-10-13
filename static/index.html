@@ -21,9 +21,29 @@
   .wrap { max-width:780px; margin:0 auto; display:flex; flex-direction:column; gap:14px; }
   .msg { padding:10px 14px; border-radius:12px; white-space:pre-wrap; word-wrap:break-word; max-width:92%; }
   .msg.user { background:var(--user); align-self:flex-end; }
-  .msg.assistant { background:var(--panel); border:1px solid var(--border); align-self:flex-start; }
+  .msg.assistant { background:var(--panel); border:1px solid var(--border); align-self:flex-start; white-space:normal; }
+  .md > :first-child { margin-top:0; } .md > :last-child { margin-bottom:0; }
+  .md p, .md ul, .md ol, .md pre, .md table, .md blockquote { margin:0 0 .7em; }
+  .md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin:.9em 0 .4em; line-height:1.3; }
+  .md h1 { font-size:1.4em; } .md h2 { font-size:1.25em; } .md h3 { font-size:1.1em; } .md h4, .md h5, .md h6 { font-size:1em; }
+  .md ul, .md ol { padding-left:1.5em; } .md li > ul, .md li > ol { margin:.2em 0; }
+  .md a { color:var(--accent); }
+  .md hr { border:0; border-top:1px solid var(--border); margin:1em 0; }
+  .md blockquote { border-left:3px solid var(--border); padding-left:12px; color:var(--muted); }
+  .md code { font:.9em ui-monospace, Menlo, Consolas, monospace; background:var(--bg); padding:1px 5px; border-radius:4px; }
+  .md pre { min-width:min(100%, 16em); background:var(--bg); border:1px solid var(--border); border-radius:8px; overflow:hidden; }
+  .md pre code { display:block; padding:10px 12px; overflow-x:auto; white-space:pre; background:none; border-radius:0; font-size:12.5px; line-height:1.5; }
+  .md .code-head { gap:12px; display:flex; justify-content:space-between; align-items:center; padding:2px 8px 2px 12px; border-bottom:1px solid var(--border); font-size:12px; color:var(--muted); }
+  .md .code-head button { padding:1px 8px; font-size:12px; }
+  .md table { border-collapse:collapse; display:block; overflow-x:auto; }
+  .md th, .md td { border:1px solid var(--border); padding:4px 10px; } .md th { background:var(--bg); }
+  .md-img { max-width:100%; height:auto; border-radius:8px; vertical-align:middle; object-fit:contain; }
+  .img-fail { color:var(--muted); font-size:13px; }
+  figure.chat-img { margin:0; max-width:92%; }
+  figure.chat-img img { max-width:100%; border-radius:10px; border:1px solid var(--border); display:block; object-fit:contain; }
+  figure.chat-img figcaption { color:var(--muted); font-size:13px; padding:4px 2px 0; }
   .msg.error { background:transparent; border:1px solid #c0475a; color:#e46d80; align-self:flex-start; }
-  details.think { color:var(--muted); font-size:13px; margin-bottom:6px; }
+  details.think { color:var(--muted); font-size:13px; margin-bottom:6px; white-space:pre-wrap; }
   details.think summary { cursor:pointer; }
   details.tool { align-self:flex-start; max-width:92%; width:100%; border:1px solid var(--border); border-radius:10px; background:var(--panel); font-size:13px; }
   details.tool > summary { cursor:pointer; padding:8px 12px; color:var(--muted); font-family:ui-monospace, Menlo, Consolas, monospace; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -87,6 +107,7 @@
   </div>
 </dialog>
 
+<script src="/markdown.js"></script>
 <script>
 const KEY = "harness-agent-history";
 const $ = id => document.getElementById(id);
@@ -130,16 +151,21 @@ function splitThink(text) {
 function render(el, text, reasoning = "") {
   const parsed = splitThink(text);
   const think = (reasoning + parsed.think).trim();
+  const wasOpen = el.querySelector("details.think")?.open;
   el.textContent = "";
   if (think) {
     const d = document.createElement("details");
     d.className = "think";
+    d.open = !!wasOpen;
     const s = document.createElement("summary");
     s.textContent = "Raciocínio";
     d.append(s, think);
     el.append(d);
   }
-  el.append(parsed.answer);
+  const body = document.createElement("div");
+  body.className = "md";
+  body.innerHTML = mdToHtml(parsed.answer);   // mdToHtml escapa todo texto; ver static/markdown.js
+  el.append(body);
 }
 
 function addMsg(role, content = "") {
@@ -162,8 +188,34 @@ function addTool(call) {
   const pre = document.createElement("pre");
   pre.textContent = args;
   el.append(sum, pre);
+  el._call = fn;
   msgsEl.append(el);
   return el;
+}
+
+// show_image: a figura só aparece quando a tool deu certo (o servidor já baixou e validou a imagem).
+function addFigure(block, a) {
+  if (!/^https?:\/\//i.test(a.url || "")) return;
+  const fig = document.createElement("figure");
+  fig.className = "chat-img";
+  fig.style.alignSelf = { center: "center", right: "flex-end" }[a.align] || "flex-start";
+  const img = document.createElement("img");
+  img.src = "/api/image?u=" + encodeURIComponent(a.url);
+  img.alt = a.caption || "";
+  img.loading = "lazy";
+  img.referrerPolicy = "no-referrer";
+  if (/%\s*$/.test(String(a.width || ""))) {
+    // porcentagem vale em relação à coluna da conversa: vai na figura, e a imagem preenche a figura
+    fig.style.width = Math.min(parseFloat(a.width), 100) + "%";
+    img.style.cssText = "width:100%;" + imgStyle("", a.height);
+  } else img.style.cssText = imgStyle(a.width, a.height);
+  fig.append(img);
+  if (a.caption) {
+    const cap = document.createElement("figcaption");
+    cap.textContent = a.caption;
+    fig.append(cap);
+  }
+  block.after(fig);
 }
 
 function fillResult(block, text) {
@@ -173,6 +225,7 @@ function fillResult(block, text) {
   block.append(pre);
   block.classList.add("done");
   if (text.startsWith("Erro:")) block.classList.add("failed");
+  else if (block._call?.name === "show_image") addFigure(block, block._call.arguments || {});
 }
 
 // Desenha uma mensagem do histórico. `pending` guarda os blocos de tools aguardando resultado.
@@ -186,6 +239,23 @@ function renderMessage(m, pending) {
     if (block) fillResult(block, m.content);
   }
 }
+
+msgsEl.addEventListener("click", e => {
+  const b = e.target.closest("button.copy");
+  if (!b) return;
+  navigator.clipboard?.writeText(b.closest("pre").querySelector("code").textContent).then(() => {
+    b.textContent = "Copiado";
+    setTimeout(() => { b.textContent = "Copiar"; }, 1200);
+  });
+});
+// imagem que não carregou (link quebrado, bloqueada pelo servidor): mostra o texto alternativo no lugar
+msgsEl.addEventListener("error", e => {
+  if (e.target.tagName !== "IMG") return;
+  const span = document.createElement("span");
+  span.className = "img-fail";
+  span.textContent = `[imagem indisponível${e.target.alt ? ": " + e.target.alt : ""}]`;
+  e.target.replaceWith(span);
+}, true);
 
 function redraw() {
   msgsEl.textContent = "";

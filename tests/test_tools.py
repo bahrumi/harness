@@ -1,5 +1,6 @@
 import os
 import stat
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -35,10 +36,50 @@ class WebTests(unittest.TestCase):
                 web.check_url(url)
 
     def test_tool_wraps_untrusted_content(self):
-        with mock.patch.object(web, "fetch", return_value="conteudo"):
+        with mock.patch.object(web, "fetch_page", return_value=("conteudo", [])):
             out = agent.run_tool(Path("."), "fetch_url", {"url": "https://x"})
         self.assertIn("não confiável", out)
         self.assertTrue(out.endswith("conteudo"))
+
+
+def _png(w, h):
+    return b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", w, h) + b"\x08\x02\x00\x00\x00"
+
+
+class ImageTests(unittest.TestCase):
+    def test_image_info_reads_headers(self):
+        jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00" + \
+               b"\xff\xc0\x00\x11\x08" + struct.pack(">HH", 480, 640) + b"\x03" + b"\x00" * 12
+        vp8x = b"RIFF\x00\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x00\x00\x00\x00" + (299).to_bytes(3, "little") + (199).to_bytes(3, "little")
+        self.assertEqual(web.image_info(_png(300, 200)), ("image/png", 300, 200))
+        self.assertEqual(web.image_info(b"GIF89a" + struct.pack("<HH", 10, 20) + b"\x00" * 8), ("image/gif", 10, 20))
+        self.assertEqual(web.image_info(jpeg), ("image/jpeg", 640, 480))
+        self.assertEqual(web.image_info(vp8x), ("image/webp", 300, 200))
+        self.assertIsNone(web.image_info(b"<html><script>alert(1)</script></html>"))
+        self.assertIsNone(web.image_info(b"\x89PNG"))
+
+    def test_fetch_image_rejects_non_images_and_trusts_content_over_header(self):
+        web._image_cache.clear()
+        with mock.patch.object(web, "_request", return_value=("image/png", "utf-8", b"<html>oi</html>")):
+            with self.assertRaises(web.WebError):
+                web.fetch_image("https://x/a.png")
+        with mock.patch.object(web, "_request", return_value=("text/plain", "utf-8", _png(30, 20))):
+            img = web.fetch_image("https://x/b")
+        self.assertEqual((img.ctype, img.width, img.height), ("image/png", 30, 20))
+
+    def test_show_image_tool_reports_size_and_errors(self):
+        web._image_cache.clear()
+        with mock.patch.object(web, "_request", return_value=("image/png", "utf-8", _png(800, 600))):
+            out = agent.run_tool(Path("."), "show_image", {"url": "https://x/c.png", "width": "50%"})
+        self.assertIn("800x600", out)
+        out = agent.run_tool(Path("."), "show_image", {"url": "http://127.0.0.1/x.png"})
+        self.assertTrue(out.startswith("Erro:"))
+
+    def test_page_images_resolves_urls_and_skips_icons(self):
+        html = ('<img src="/a/foto.jpg" alt="Uma foto"><img src="logo.png"><img src="x.png" width="16" height="16">'
+                '<img src="data:image/gif;base64,AAAA"><img data-src="https://o.com/lazy.webp"><img src="/wordmark.svg">')
+        r = web.page_images(html, "https://site.com/p/q")
+        self.assertEqual(r, [("https://site.com/a/foto.jpg", "Uma foto"), ("https://o.com/lazy.webp", "")])
 
 
 class EnvironmentTests(unittest.TestCase):
