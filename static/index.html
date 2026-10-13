@@ -244,6 +244,7 @@ const msgsEl = $("msgs"), logEl = $("log"), input = $("input"), sendBtn = $("sen
 let model = "";
 let history = load();           // [{role, content}] — é isso que dá contexto ao modelo
 let controller = null;
+let convId = 0;                  // muda a cada "Nova conversa": um pedido em andamento da conversa anterior não pode mais escrever nada
 // ---- perfis: foto (só para a interface) + personality.md (único texto que o modelo recebe). Tudo vive em profiles/ no servidor.
 const enc = encodeURIComponent;
 const PROFKEY = "harness-profile";
@@ -811,6 +812,7 @@ function addReview(bubble, edits) {            // o que o revisor trocou: antes 
 }
 
 async function send(text) {
+  const myConv = convId;
   if (history.length === 0) msgsEl.textContent = "";
   history.push({ role: "user", content: text });
   save();
@@ -840,6 +842,7 @@ async function send(text) {
   startThinking();
 
   function handle(ev) {
+    if (myConv !== convId) return;
     if (ev.type === "delta") {
       if (!cur) cur = { el: addMsg("assistant", "…"), text: "", reasoning: "", t0: 0, secs: 0 };
       if (ev.reasoning && !cur.t0) cur.t0 = Date.now();
@@ -903,11 +906,12 @@ async function send(text) {
     if (err.name !== "AbortError") { failed = true; addMsg("error", "Erro: " + err.message); }
   }
 
+  setStatus("");
+  if (myConv !== convId) return;               // "Nova conversa" no meio do pedido: nada dele entra na conversa nova
   const kept = trimIncomplete(turn);
   history.push(...kept);
   if (failed && !kept.length) history.pop();   // pergunta sem resposta não fica no contexto
   save();
-  setStatus("");
   controller = null;
   setBusy(false);
   input.focus();
@@ -928,9 +932,14 @@ input.addEventListener("keydown", e => {
 function autosize() { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 200) + "px"; }
 input.addEventListener("input", autosize);
 $("clear").addEventListener("click", () => {
+  convId++;                                    // invalida qualquer pedido em andamento
   if (controller) controller.abort();
+  controller = null; setBusy(false);
   history = []; save(); redraw(); $("ctx").textContent = ""; input.focus();
 });
+
+// Duas abas: se a outra apagou ou mudou a conversa, esta recarrega (senão ela devolveria a conversa antiga ao salvar).
+window.addEventListener("storage", e => { if (e.key === KEY && !controller) { history = load(); redraw(); } });
 
 fetch("/api/config").then(r => r.json()).then(c => { model = c.model; applyActive(); $("profDir").textContent = c.profiles_dir || ""; }).catch(() => {});
 redraw();

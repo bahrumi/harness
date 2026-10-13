@@ -84,6 +84,12 @@ O navegador guarda o histórico completo e o reenvia a cada mensagem, mas **o qu
 - **Indicador:** embaixo da caixa de texto aparece `contexto ≈ 5.1k / 8.2k tokens` (estimativa, 3 caracteres por token). Fica âmbar perto do limite e vermelho quando o histórico antigo foi compactado: nesse ponto o modelo pode esquecer o começo da conversa, e **Nova conversa** ajuda.
 - URLs de imagens achadas em turnos antigos continuam valendo, mesmo com os resultados compactados. O histórico guardado no navegador e as mensagens exibidas não mudam.
 
+### O que "Nova conversa" apaga (e o que não apaga)
+
+Apaga o histórico guardado no navegador, o indicador de contexto e **invalida na hora qualquer pedido em andamento**: o que um pedido interrompido ainda estiver processando não entra na conversa nova (antes, clicar em "Nova conversa" enquanto o agente trabalhava fazia as mensagens do pedido antigo caírem no histórico novo, sem aparecer na tela). Com duas abas abertas, apagar numa recarrega a outra.
+
+Não é apagado, de propósito: a **pasta de trabalho** (`workspace/`: arquivos que o agente criou continuam lá, e ele pode listá-los e mencioná-los), os **perfis** (personalidade, foto, modelo) e o **prompt de sistema** global. O servidor não guarda conversa nenhuma, e o Ollama é chamado sem estado a cada mensagem (o cache de contexto dele só acelera, não carrega conteúdo de uma conversa para outra).
+
 ## Raciocínio
 
 O seletor **Raciocínio** no topo tem três modos (a escolha fica salva):
