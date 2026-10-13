@@ -186,6 +186,11 @@ Status: ✅ feito · 🔄 em andamento · ⏳ pendente
 - **Filtro de eco**: remove da resposta do modelo as linhas que imitam marcas do sistema, como `[Ações executadas nesta resposta: ...]` e o cabeçalho "Pedido atual do usuário".
 - **Fechamento**: suavizar a regra de fechamento do prompt padrão, para não gerar a mesma frase em toda resposta.
 
+## Pendências encontradas nas revisões
+
+- **Detecção de desconexão durante silêncio do Ollama.** O servidor só percebe que o navegador saiu quando escreve o próximo evento, ou durante uma aprovação pelo `_client_gone`. Se o Ollama passar muito tempo sem mandar nada (carregando o modelo, por exemplo), a sessão fica ocupada esse tempo todo. A solução é um vigia que consulte o `_client_gone` e encerre o pedido. Atenção: a desconexão deve contar como "Parar" (a pergunta fica no histórico), e não como erro.
+- **Corrida ao criar a primeira sessão com duas abas abertas.** A migração e a criação automática não têm trava, então cada aba pode criar a sua sessão.
+
 ## E7. Painel de configurações
 
 - Um botão ⚙ no cabeçalho abre um painel com: Raciocínio, Modo bypass, Mostrar pesquisas, Revisar português e a amostragem da E6.
