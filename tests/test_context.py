@@ -282,6 +282,13 @@ class GiveBackNudgeTests(unittest.TestCase):
         self.assertEqual(len(sent), 2)
         self.assertNotIn("system_note", json.dumps(msgs))
 
+    def test_failure_already_fixed_does_not_count(self):
+        ok = {"message": {"tool_calls": [call("run_command", command="true")]}}
+        usage = "Pronto, compilei. Para abrir:\n```bash\n./programa\n```"          # ensina a usar depois de corrigir: legítimo
+        sent, msgs = self.run_it([{"role": "user", "content": "x"}], [self.FAIL, ok, {"message": {"content": usage}}])
+        self.assertEqual(len(sent), 3)
+        self.assertNotIn("system_note", json.dumps(msgs))
+
     def test_failure_in_a_previous_request_does_not_count(self):
         hist = turn("antes", [(call("run_command", command="false"), "[exit 1]\nx")], "feito") + [{"role": "user", "content": "e agora?"}]
         sent, _ = self.run_it(hist, [{"message": {"content": BASH_BACK}}])

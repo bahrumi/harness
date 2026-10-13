@@ -512,8 +512,9 @@ def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 2
             # Imagens inline com URL que não carrega (modelos pequenos inventam URLs): devolve o erro e deixa corrigir.
             bad = broken_images(reply["content"], seen_urls) if "show_image" in offered and fixes_left > 0 else []
             if not bad:
-                if nudges_left > 0 and gives_work_back(reply["content"]) and any(
-                        a["ok"] is False for a in _collect_actions(msgs[_last_user(msgs) + 1:])):
+                acts = _collect_actions(msgs[_last_user(msgs) + 1:])
+                # só quando a ÚLTIMA ação falhou: "parou no meio do erro"; uma falha já corrigida não conta
+                if nudges_left > 0 and acts and acts[-1]["ok"] is False and gives_work_back(reply["content"]):
                     nudges_left -= 1
                     note = {"role": "assistant", "content": "", "tool_calls": [
                         {"function": {"name": "system_note", "arguments": {}}}]}
