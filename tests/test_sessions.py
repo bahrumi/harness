@@ -400,6 +400,51 @@ class SessionsApiTests(unittest.TestCase):
         self.assertNotIn("fim", json.dumps(h))
         self.assertEqual(self.chat(sid, "e agora?")[0], 200)                     # a trava foi solta
 
+    def test_harness_private_data_is_out_of_reach_even_from_an_ancestor_folder(self):
+        def script(body):
+            n = sum(1 for m in body["messages"] if m["role"] == "tool")
+            steps = [tool_call("read_file", path=f"{rel}/{other}/history.json"), tool_call("write_file", path=f"{rel}/x/history.json", content="x"),
+                     tool_call("list_dir", path=rel), tool_call("read_file", path="meu.txt")]
+            return [steps[n]] if n < len(steps) else "ok"
+        self.start(script)
+        other = self.req("POST", "/api/sessions", {"title": "segredo"})[1]["id"]
+        self.chat(other, "uma conversa privada")
+        ancestor = self.srv.sessions_dir.parent                                  # contém a raiz de sessões: é aceita
+        rel = self.srv.sessions_dir.name
+        (ancestor / "meu.txt").write_text("conteúdo do projeto")
+        sid = self.req("POST", "/api/sessions", {"folder": str(ancestor)})[1]["id"]
+        status, events = self.chat(sid, "leia tudo")
+        results = [e["message"]["content"] for e in events if e["type"] == "message" and e["message"]["role"] == "tool"]
+        self.assertEqual(status, 200)
+        for blocked in results[:3]:
+            self.assertIn("dado privado do harness", blocked)
+        self.assertNotIn("uma conversa privada", json.dumps(events))
+        self.assertFalse((self.srv.sessions_dir / "x").exists())
+        self.assertEqual(results[3], "conteúdo do projeto")                     # o resto da pasta continua acessível
+
+    def test_disconnect_while_waiting_for_approval_frees_the_session_fast(self):
+        def script(body):
+            done = any(m["role"] == "tool" for m in body["messages"])
+            return "ok" if done else [tool_call("run_command", command="touch rodou.txt")]
+        self.start(script)
+        folder = Path(self.srv.tmp.name) / "aprov"
+        sid = self.req("POST", "/api/sessions", {"folder": str(folder)})[1]["id"]
+        body = json.dumps({"message": "rode"}).encode()
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=30)
+        sock.sendall(f"POST /api/sessions/{sid}/chat HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n"
+                     f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
+        buf = b""
+        while b'"approval"' not in buf:                                          # espera o pedido de aprovação
+            chunk = sock.recv(65536)
+            self.assertTrue(chunk, "o stream acabou antes do pedido de aprovação")
+            buf += chunk
+        start = time.time()
+        sock.close()                                                             # sai sem aprovar (trocou de sessão)
+        self.wait_idle(sid, timeout=5)                                           # antes: presa até 300 s
+        self.assertLess(time.time() - start, 5)
+        self.assertFalse((folder / "rodou.txt").exists())                        # nada foi executado
+        self.assertEqual(context.trim_incomplete(self.history_file(sid)), self.history_file(sid))
+
     def test_origin_lock_on_session_endpoints(self):
         self.start([])
         sid = self.req("POST", "/api/sessions", {"title": "t"})[1]["id"]

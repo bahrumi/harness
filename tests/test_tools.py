@@ -236,6 +236,26 @@ class ImageTagTests(unittest.TestCase):
         self.assertEqual(msgs[0]["content"], "Veja:\n![](https://x.org/a.png){width=50% align=center}\nbonito, né?")
 
 
+class ProtectedPathsTests(unittest.TestCase):
+    def test_file_tools_refuse_protected_paths_inside_the_workspace(self):
+        with tempfile.TemporaryDirectory() as d:
+            ws = Path(d).resolve()
+            (ws / "sessions" / "s1").mkdir(parents=True)
+            (ws / "sessions" / "s1" / "history.json").write_text("segredo")
+            (ws / "ok.txt").write_text("livre")
+            old = agent.protected_paths
+            agent.protected_paths = lambda: [ws / "sessions", ws / "prompt.md"]
+            try:
+                for name, args in (("read_file", {"path": "sessions/s1/history.json"}), ("list_dir", {"path": "sessions"}),
+                                   ("write_file", {"path": "sessions/novo.txt", "content": "x"}), ("read_file", {"path": "./sessions/../sessions/s1/history.json"}),
+                                   ("write_file", {"path": "prompt.md", "content": "x"})):
+                    self.assertIn("dado privado do harness", agent.run_tool(ws, name, args), name)
+                self.assertEqual(agent.run_tool(ws, "read_file", {"path": "ok.txt"}), "livre")
+                self.assertFalse((ws / "sessions" / "novo.txt").exists())
+            finally:
+                agent.protected_paths = old
+
+
 class KnownUrlGateTests(unittest.TestCase):
     """O modelo só pode mostrar imagens cuja URL veio de uma busca ou do usuário (nada de URL inventada)."""
 

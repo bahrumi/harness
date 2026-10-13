@@ -8,6 +8,7 @@ Status: ✅ feito · 🔄 em andamento · ⏳ pendente
 |---|---|---|
 | E1 | Autoria das ações + infraestrutura de testes e2e | ✅ |
 | E2 | Sessões no servidor (histórico e pasta por sessão) | ✅ |
+| T | Internet via Tor + auditoria de privacidade | ⏳ |
 | E3 | Sessões na interface (barra lateral) | ⏳ |
 | E4 | AGENTS.md (memória do projeto, por pasta) | ⏳ |
 | E5 | Ferramentas de código (`edit_file`, `search`, leitura por linhas) | ⏳ |
@@ -18,6 +19,13 @@ Status: ✅ feito · 🔄 em andamento · ⏳ pendente
 ---
 
 ## Regras para quem implementar (vale para todas as etapas)
+
+**Princípio número um: privacidade.** O projeto existe para rodar tudo localmente, sem expor o usuário. Toda decisão passa por isto:
+- Nada sai da máquina sem necessidade. Nenhuma telemetria, nenhum CDN, nenhuma fonte ou script externo na interface, nenhum serviço de terceiros que não seja pedido pelo próprio usuário.
+- Toda conexão de saída do agente (busca, leitura de páginas, imagens) passa por **um único ponto**, o `web.py`, que respeita o modo Tor. Não crie outro caminho para a internet.
+- Nada que identifique o usuário vai para fora: nem nome, nem usuário do sistema, nem repositório, nem caminhos. Use cabeçalhos genéricos.
+- **Falhar fechado.** Se a proteção (o Tor, por exemplo) não estiver disponível, a operação falha com uma mensagem clara. Nunca cai para um caminho menos privado sem avisar.
+- Dados do usuário (histórico, perfis, prompt) ficam em arquivos locais, fora do git, e fora do alcance das ferramentas do modelo.
 
 **Contexto do projeto.** Agente local que conversa com um modelo do Ollama (Qwen3 8B numa RTX 4060 Ti de 8 GB, contexto de 8192 tokens). O backend é Python **só com a stdlib** (`server.py` HTTP + SSE, `agent.py` loop de agente e tools, `context.py` compactação do contexto, `web.py` internet, `profiles.py`, `reviewer.py`, `validator.py`, `systemprompt.py`). O frontend é um único `static/index.html` com JS puro, mais `static/markdown.js`. Leia o `README.md` antes de começar: ele descreve cada comportamento.
 
@@ -36,6 +44,8 @@ Status: ✅ feito · 🔄 em andamento · ⏳ pendente
 5. A trava de URLs de imagens (só URLs que vieram de busca ou do usuário).
 6. O Markdown escapa todo texto: nada vindo do modelo ou da web entra como HTML cru.
 7. A validação de nomes e caminhos (perfis e, a partir da E2, sessões): nada escapa da pasta raiz.
+8. Os dados privados do harness (`sessions/`, `profiles/`, `system_prompt.md`) ficam fora do alcance das tools de arquivo, mesmo quando estão dentro da pasta da sessão (`agent.protected_paths`). Toda tool nova que lê ou lista arquivos, como o `search` da E5, tem de respeitar isso.
+9. Nenhum caminho novo para a internet fora do `web.py`, e nenhum dado identificador do usuário nas requisições.
 
 ---
 
@@ -91,6 +101,27 @@ Status: ✅ feito · 🔄 em andamento · ⏳ pendente
 - `DELETE` também recebe 409 durante um pedido; `PUT` (renomear) é permitido.
 - `GET /api/config` traz `workspace_root` (onde nascem as pastas novas) para a E3.
 
+## T. Internet via Tor + auditoria de privacidade
+
+**Objetivo:** o provedor de internet não pode saber o que o agente pesquisa, e os sites não podem saber quem pesquisa. O agente não acessa sites `.onion`: o Tor serve só para mascarar a saída.
+
+- **Cliente SOCKS5 em stdlib** no `web.py`, apontando para o Tor local (`TOR_SOCKS`, padrão `127.0.0.1:9050`).
+  - **Resolução de nomes pelo Tor** (endereço do tipo domínio no SOCKS5). Nenhum `getaddrinfo` local no modo Tor, porque isso vazaria os sites visitados para o DNS do provedor.
+  - **Checagem de rede interna sem DNS:** recusa IPs literais privados, `localhost`, `.local`, `.internal` e `.onion`. As saídas do Tor já não alcançam a rede local.
+  - **HTTPS por cima do túnel SOCKS** com verificação de certificado. Redirecionamentos continuam conferidos.
+- **Isolamento de circuito:** usuário e senha SOCKS diferentes por sessão (o Tor isola circuitos por credencial), para não dar para ligar buscas de sessões diferentes.
+- **Falhar fechado:** com o Tor ligado e inacessível, as tools de web e o proxy de imagens devolvem um erro claro ("Tor não está acessível em 127.0.0.1:9050; nada foi buscado"). Nunca saem direto.
+- **Configuração no servidor**, e não no navegador, porque o proxy de imagens também precisa respeitá-la: `settings.json` local, fora do git. Ligado por padrão, com a variável `TOR=0` para desligar o padrão. API `GET`/`PUT /api/settings` e `GET /api/tor/check`, que confere pelo próprio Tor via `https://check.torproject.org/api/ip`, só quando o usuário pede.
+- **Interface:** indicador 🧅 no cabeçalho (ligado, desligado, inacessível) e um botão para ligar, desligar e verificar. A E3 o leva para a nova interface, e a E7 para o painel ⚙.
+- **Auditoria de privacidade:**
+  - remover o User-Agent que expõe o repositório (`WIKI_UA`) e usar um User-Agent genérico e comum em todas as requisições;
+  - não enviar `Referer` nem `Accept-Language`;
+  - timeouts maiores no modo Tor;
+  - uma seção "Privacidade" no README listando **todas** as saídas de rede do sistema (Ollama local, `web.py`) e o que fica fora do Tor: os comandos que o agente roda (`pip`, `curl`, `pacman`) e os links em que o usuário clica.
+- **Comandos pelo Tor (opcional, desligado por padrão):** rodar o `run_command` com `torsocks` quando o Tor estiver ligado e a opção estiver ativa.
+
+**Pronto quando:** testes com um servidor SOCKS5 falso local, mostrando que nenhum `getaddrinfo` acontece no modo Tor, que o nome do host vai no SOCKS, que o modo falha fechado, que as credenciais de isolamento mudam por sessão e que os IPs privados e `.onion` são recusados. Também e2e do indicador, e README atualizado.
+
 ## E3. Sessões na interface
 
 - **Barra lateral à esquerda**, recolhível em telas estreitas:
@@ -102,6 +133,7 @@ Status: ✅ feito · 🔄 em andamento · ⏳ pendente
 - **Sessão ativa**: guardada no `localStorage`. Trocar de sessão durante um pedido interrompe o pedido, como o `convId` faz hoje, e o servidor grava o que já estava completo.
 - **Migração**: se existir `harness-agent-history` no `localStorage` e nenhuma sessão, cria a sessão "Conversa importada" com esse histórico e apaga a chave.
 - **Envio**: o chat usa `POST /api/sessions/<id>/chat`, e o cliente não manda mais o histórico.
+- **Tor**: o indicador e a opção do Tor (etapa T) vão para a nova interface.
 
 **Pronto quando:** e2e cobrindo criar, trocar, renomear e excluir sessões, mensagens indo para a sessão certa, troca no meio de um pedido sem vazamento, migração e recarregar a página reabrindo a sessão ativa.
 

@@ -17,7 +17,10 @@ Sem dependências externas. Configuração por variáveis de ambiente:
 """
 import json
 import os
+import select
+import socket
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -26,6 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import web
+import agent as agent_module
 from agent import DEFAULT_SYSTEM_PROMPT, available_tools, run_turn, uses_sudo
 from reviewer import review_text
 from systemprompt import SystemPrompt, SystemPromptError
@@ -47,6 +51,8 @@ PORT = int(os.environ.get("PORT", "8000"))
 INDEX = Path(__file__).parent / "static" / "index.html"
 PROFILES = Profiles(os.environ.get("PROFILES_DIR") or Path(__file__).parent / "profiles")
 SESSIONS = Sessions(os.environ.get("SESSIONS_DIR") or Path(__file__).parent / "sessions", WORKSPACE)
+# as tools de arquivo nunca alcançam os dados privados do harness (lido na hora: os testes trocam esses objetos)
+agent_module.protected_paths = lambda: [PROFILES.root, SESSIONS.root, SYSTEM_PROMPT.path]
 SYSTEM_PROMPT = SystemPrompt(os.environ.get("SYSTEM_PROMPT_FILE") or Path(__file__).parent / "system_prompt.md")
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 APPROVAL_TIMEOUT = 300
@@ -381,7 +387,10 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 emit({"type": "approval", "id": aid, "name": name, "arguments": args, "needs_password": sudo,
                       "verdict": verdict})
-                entry["event"].wait(APPROVAL_TIMEOUT)
+                deadline = time.monotonic() + APPROVAL_TIMEOUT
+                while not entry["event"].wait(0.5):                         # navegador saiu (Parar, troca de sessão):
+                    if time.monotonic() > deadline or self._client_gone():  # nega já, em vez de prender a sessão 5 min
+                        break
                 note = "O usuário negou a execução."
                 if verdict == "unsafe":
                     note += f" O validador de segurança também recusou: {reason}"
@@ -407,6 +416,14 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             pass
         return failed
+
+    def _client_gone(self):
+        """A conexão do navegador caiu? Sem bloquear: legível + leitura vazia = o outro lado fechou."""
+        try:
+            readable, _, _ = select.select([self.connection], [], [], 0)
+            return bool(readable) and self.connection.recv(1, socket.MSG_PEEK) == b""
+        except OSError:
+            return True
 
     def log_message(self, fmt, *args):
         pass

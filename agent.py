@@ -80,10 +80,19 @@ class ToolError(Exception):
     pass
 
 
+# Dados privados do harness (histórico de TODAS as sessões, perfis, prompt). As tools de arquivo nunca os alcançam,
+# mesmo quando a pasta da sessão os contém (ex.: abrir a própria pasta do harness como sessão). O server.py preenche.
+protected_paths = lambda: []
+
+
 def _safe_path(workspace: Path, rel: str) -> Path:
     p = (workspace / (rel or ".")).resolve()
     if p != workspace and workspace not in p.parents:
         raise ToolError(f"caminho fora do workspace: {rel}")
+    for prot in protected_paths():
+        prot = Path(prot).resolve()
+        if p == prot or prot in p.parents:
+            raise ToolError(f"{rel} é um dado privado do harness (sessões, perfis ou prompt) e as ferramentas não podem acessá-lo")
     return p
 
 

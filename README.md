@@ -165,6 +165,8 @@ Por padrão usa o mesmo modelo (sem custo extra de VRAM); `VALIDATOR_MODEL` perm
 
 ## Sessões (API)
 
+As ferramentas de arquivo nunca alcançam os dados privados do harness (`sessions/`, `profiles/`, `system_prompt.md`), mesmo que a pasta da sessão os contenha, por exemplo ao abrir a própria pasta do harness como sessão. Se a conexão do navegador cair enquanto um comando espera aprovação (Parar, troca de sessão, aba fechada), o servidor nega a aprovação em segundos e libera a sessão.
+
 Como no Claude Code, cada **sessão** é uma conversa ligada a uma **pasta de trabalho**, e o histórico vive no servidor. Por enquanto só a API existe: **a interface continua usando o `POST /api/chat` sem estado (histórico no navegador) e passa a usar as sessões na etapa E3.** O `/api/chat` continua existindo depois disso, por compatibilidade.
 
 **Modelo de dados.** Cada sessão é uma pasta em `sessions/` (mude com `SESSIONS_DIR`; fica fora do git):
