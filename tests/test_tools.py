@@ -159,8 +159,8 @@ class OneToolPerStepTests(unittest.TestCase):
 
 
 class InlineImageCheckTests(unittest.TestCase):
-    def run_turn(self, replies, request):
-        """replies: respostas do modelo, em ordem. request: substitui web._request."""
+    def run_turn(self, replies, request, known="https://x.org/inventada.png https://x.org/boa.png https://x.org/ok.png https://x.org/a.png"):
+        """replies: respostas do modelo, em ordem. request: substitui web._request. known: URLs que o usuário 'forneceu'."""
         it = iter(replies)
         sent = []
 
@@ -170,7 +170,7 @@ class InlineImageCheckTests(unittest.TestCase):
         events = []
         web._image_cache.clear()
         with mock.patch.object(web, "_request", side_effect=request), tempfile.TemporaryDirectory() as d:
-            agent.run_turn([{"role": "user", "content": "x"}], stream, events.append, lambda n, a: (True, "", None), Path(d))
+            agent.run_turn([{"role": "user", "content": "x " + known}], stream, events.append, lambda n, a: (True, "", None), Path(d))
         return [e["message"] for e in events if e["type"] == "message"], sent
 
     def test_broken_inline_image_gives_the_model_a_chance_to_fix(self):
@@ -230,10 +230,74 @@ class ImageTagTests(unittest.TestCase):
         with mock.patch.object(web, "_request", return_value=("image/png", "utf-8", _png(50, 40))), \
              tempfile.TemporaryDirectory() as d:
             web._image_cache.clear()
-            agent.run_turn([{"role": "user", "content": "x"}], stream, events.append, lambda n, a: (True, "", None), Path(d))
+            agent.run_turn([{"role": "user", "content": "x https://x.org/a.png"}], stream, events.append, lambda n, a: (True, "", None), Path(d))
         msgs = [e["message"] for e in events if e["type"] == "message"]
         self.assertEqual(len(msgs), 1)                                   # sem tool call, sem volta extra (a imagem carrega)
         self.assertEqual(msgs[0]["content"], "Veja:\n![](https://x.org/a.png){width=50% align=center}\nbonito, né?")
+
+
+class KnownUrlGateTests(unittest.TestCase):
+    """O modelo só pode mostrar imagens cuja URL veio de uma busca ou do usuário (nada de URL inventada)."""
+
+    def run_model(self, user_text, steps, request=None):
+        it, events = iter(steps), []
+        request = request or (lambda *a, **k: ("image/png", "utf-8", _png(60, 40)))
+
+        def stream(msgs, tools):
+            return iter([next(it)(msgs)])
+        web._image_cache.clear()
+        with mock.patch.object(web, "_request", side_effect=request), tempfile.TemporaryDirectory() as d:
+            agent.run_turn([{"role": "user", "content": user_text}], stream, events.append, lambda n, a: (True, "", None), Path(d))
+        return [e["message"] for e in events if e["type"] == "message"]
+
+    @staticmethod
+    def call(name, **args):
+        return {"message": {"tool_calls": [{"function": {"name": name, "arguments": args}}]}}
+
+    def test_show_image_with_an_invented_url_is_refused_then_works_after_a_search(self):
+        found = "1. [web] Gato\nhttps://cdn.site.org/gatos/g1.jpg?utm_source=x&w=800\n(se não carregar, miniatura: https://ts1.mm.bing.net/th?id=OIP.1&pid=15.1)"
+        steps = [
+            lambda m: self.call("show_image", url="https://inventado.org/gato.jpg"),                # antes de pesquisar: recusado
+            lambda m: self.call("search_images", query="gato"),
+            lambda m: self.call("show_image", url="https://cdn.site.org/gatos/g1.jpg?w=800"),       # sem o utm_*: ainda vale
+            lambda m: {"message": {"content": "Aqui está o gato."}},
+        ]
+        with mock.patch.object(web, "search_images", return_value=found):
+            msgs = self.run_model("mostra um gato", steps)
+        results = [m["content"] for m in msgs if m["role"] == "tool"]
+        self.assertTrue(results[0].startswith("Erro: essa URL não veio de uma busca"))
+        self.assertIn("Gato", results[1])
+        self.assertIn("60x40", results[2])                                                          # a segunda tentativa funcionou
+
+    def test_urls_from_the_user_and_from_page_lists_count_as_known(self):
+        steps = [lambda m: self.call("show_image", url="https://meu.site/foto.png"), lambda m: {"message": {"content": "ok"}}]
+        msgs = self.run_model("use esta foto: https://meu.site/foto.png, por favor", steps)
+        self.assertIn("60x40", [m["content"] for m in msgs if m["role"] == "tool"][0])
+        page = ("texto\n\nImagens na página (use show_image para exibir):\n- uma foto: https://o.org/a(b).jpg")
+        steps = [lambda m: self.call("fetch_url", url="https://o.org/p"), lambda m: self.call("show_image", url="https://o.org/a(b).jpg"),
+                 lambda m: {"message": {"content": "ok"}}]
+        with mock.patch.object(web, "fetch_page", return_value=("texto", [("https://o.org/a(b).jpg", "uma foto")])):
+            msgs = self.run_model("abra a página", steps)
+        self.assertIn("60x40", [m["content"] for m in msgs if m["role"] == "tool"][1])
+
+    def test_what_the_model_wrote_itself_never_becomes_known(self):
+        said = {"message": {"content": "Vou mostrar https://inventado.org/a.png agora.",
+                            "tool_calls": [{"function": {"name": "show_image", "arguments": {"url": "https://inventado.org/a.png"}}}]}}
+        steps = [lambda m: said, lambda m: self.call("show_image", url="https://inventado.org/a.png"), lambda m: {"message": {"content": "ok"}}]
+        msgs = self.run_model("oi", steps)
+        self.assertTrue([m["content"] for m in msgs if m["role"] == "tool"][0].startswith("Erro: essa URL"))
+
+    def test_inline_markdown_image_with_unknown_url_triggers_the_hidden_fix_loop(self):
+        steps = [lambda m: {"message": {"content": "Aqui: ![x](https://inventado.org/a.png){align=right}"}},
+                 lambda m: {"message": {"content": "Sem imagem, desculpe."}}]
+        msgs = self.run_model("oi", steps)
+        self.assertEqual([m["role"] for m in msgs], ["assistant", "assistant", "tool", "assistant"])
+        self.assertIn("provavelmente inventada", msgs[2]["content"])
+
+    def test_norm_url(self):
+        n = agent.norm_url
+        self.assertEqual(n("https://A.org/x%20y?utm_source=1&b=2#f"), n("https://a.org/x y?b=2"))
+        self.assertNotEqual(n("https://a.org/x?id=1"), n("https://a.org/x?id=2"))
 
 
 class TextCallTests(unittest.TestCase):

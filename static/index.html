@@ -12,7 +12,9 @@
   * { box-sizing: border-box; }
   body { margin:0; height:100dvh; display:flex; flex-direction:column; background:var(--bg); color:var(--text);
          font:15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
-  header { display:flex; align-items:center; gap:12px; padding:10px 16px; border-bottom:1px solid var(--border); background:var(--panel); }
+  header { display:flex; align-items:center; gap:12px; padding:10px 16px; border-bottom:1px solid var(--border); background:var(--panel); flex-wrap:wrap; row-gap:6px; }
+  header h1, header button, header label, header select, header .model { white-space:nowrap; }
+  #clear { margin-left:auto; }
   header h1 { font-size:15px; margin:0; font-weight:600; }
   header .model { color:var(--muted); font-size:13px; flex:1; }
   button { font:inherit; cursor:pointer; border:1px solid var(--border); background:var(--panel); color:var(--text); border-radius:8px; padding:6px 12px; }
@@ -89,6 +91,7 @@
   .msg.error { background:transparent; border:1px solid #c0475a; color:#e46d80; align-self:flex-start; }
   details.think { color:var(--muted); font-size:13px; margin-bottom:6px; white-space:pre-wrap; }
   details.think summary { cursor:pointer; }
+  body:not(.show-research) details.tool.research { display:none; }
   details.tool { align-self:flex-start; max-width:92%; width:calc(100% - var(--av) - 10px); border:1px solid var(--border); border-radius:10px; background:var(--panel); font-size:13px; }
   details.tool > summary { cursor:pointer; padding:8px 12px; color:var(--muted); font-family:ui-monospace, Menlo, Consolas, monospace; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   details.tool.done > summary::before { content:"✓ "; color:#3fb27f; }
@@ -131,6 +134,7 @@
   <select id="profileSel" title="Perfil do modelo: define a foto e a personalidade"></select>
   <button id="profBtn" title="Criar e editar perfis (foto + personalidade)">Perfis…</button>
   <label class="bypass" title="Um segundo Qwen, sem o contexto da conversa, valida cada comando. Se ele tiver dúvida, pergunta a você."><input type="checkbox" id="bypass"> Modo bypass</label>
+  <label class="bypass" title="As pesquisas (busca, leitura de páginas, imagens) ficam ocultas e só aparece uma linha de status enquanto o modelo trabalha. Marque para ver os blocos."><input type="checkbox" id="showResearch"> Mostrar pesquisas</label>
   <label class="bypass" title="Uma segunda chamada ao modelo, sem o contexto da conversa, procura erros claros de português (conjugação, concordância, palavras inexistentes, caracteres chineses) e corrige só esses trechos. Mostra o que mudou."><input type="checkbox" id="review"> Revisar português</label>
   <button id="clear" title="Apaga a conversa e o contexto">Nova conversa</button>
 </header>
@@ -450,6 +454,21 @@ $("profDlg").addEventListener("close", () => { crop.src = null; showPane("list")
   }
   try { ["harness-ai-avatar", "harness-ai-avatar-src", "harness-system-prompt"].forEach(k => localStorage.removeItem(k)); } catch {}
 })();
+const showResearchEl = $("showResearch");
+try { showResearchEl.checked = localStorage.getItem("harness-show-research") === "1"; } catch {}
+const syncResearch = () => document.body.classList.toggle("show-research", showResearchEl.checked);
+showResearchEl.addEventListener("change", () => { syncResearch(); try { localStorage.setItem("harness-show-research", showResearchEl.checked ? "1" : "0"); } catch {} });
+syncResearch();
+const RESEARCH = new Set(["web_search", "fetch_url", "search_images", "show_image", "check_images"]);   // atividade de pesquisa: oculta
+function researchStatus(calls) {                  // linha passageira enquanto o modelo pesquisa
+  const c = (calls || []).find(x => RESEARCH.has(x.function?.name));
+  if (!c) return "";
+  const a = c.function.arguments || {}, name = c.function.name;
+  if (name === "web_search") return `🔎 Pesquisando: ${a.query || ""}`;
+  if (name === "search_images") return `🖼️ Buscando imagens: ${a.query || ""}`;
+  if (name === "fetch_url") { let h = a.url || ""; try { h = new URL(h).hostname; } catch {} return `🌐 Lendo ${h}`; }
+  return "🖼️ Carregando imagem…";
+}
 const reviewEl = $("review");
 try { reviewEl.checked = localStorage.getItem("harness-review") !== "0"; } catch { reviewEl.checked = true; }
 reviewEl.addEventListener("change", () => { try { localStorage.setItem("harness-review", reviewEl.checked ? "1" : "0"); } catch {} });
@@ -519,7 +538,7 @@ function addTool(call) {
   const a = fn.arguments || {};
   const short = a.command || a.query || a.url || a.path || args.replace(/\s+/g, " ");
   const el = document.createElement("details");
-  el.className = "tool";
+  el.className = "tool" + (RESEARCH.has(fn.name) ? " research" : "");
   const sum = document.createElement("summary");
   sum.textContent = `${fn.name}  ${short}`;
   const pre = document.createElement("pre");
@@ -718,7 +737,7 @@ async function send(text) {
       lastReview = ev.edits;
     } else if (ev.type === "message") {
       const m = ev.message;
-      setStatus("");
+      if (m.role === "assistant") setStatus(researchStatus(m.tool_calls));   // a linha some quando chega a próxima resposta
       turn.push(m);
       if (m.role === "assistant" && cur) {
         render(cur.el, m.content, cur.reasoning);
