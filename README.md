@@ -95,6 +95,7 @@ O projeto existe para rodar localmente sem expor você. Estas são **todas** as 
 - Não há telemetria nem verificação automática de nada na inicialização.
 - O que o Tor **não** esconde: o buscador e os sites ainda veem o texto da busca e as páginas pedidas (só não sabem de quem). O conteúdo das perguntas que o modelo transforma em busca sai da máquina; use `WEB=0` se isso for um problema.
 - No modo direto (Tor desligado), o `web.py` respeita os proxies das variáveis de ambiente (`https_proxy`…), como qualquer programa; no modo Tor, eles são ignorados.
+- **Requisições de outros sites:** o servidor só aceita requisições da própria página. Ele recusa um `Origin` diferente, nomes de host não locais (DNS rebinding) e, pelo cabeçalho `Sec-Fetch-Site` que os navegadores atuais mandam, também GETs disparados por outro site (um `<img>` apontando para o seu harness) ou por outro programa em outra porta de `localhost`.
 
 ## Tor
 

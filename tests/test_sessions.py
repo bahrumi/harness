@@ -401,24 +401,31 @@ class SessionsApiTests(unittest.TestCase):
         self.assertEqual(self.chat(sid, "e agora?")[0], 200)                     # a trava foi solta
 
     def test_harness_private_data_is_out_of_reach_even_from_an_ancestor_folder(self):
+        ctx = {}
+
         def script(body):
+            if body["messages"][-1].get("content") == "uma conversa privada":     # a outra sessão: só conversa
+                return "resposta privada"
             n = sum(1 for m in body["messages"] if m["role"] == "tool")
+            rel, other = ctx["rel"], ctx["other"]
             steps = [tool_call("read_file", path=f"{rel}/{other}/history.json"), tool_call("write_file", path=f"{rel}/x/history.json", content="x"),
                      tool_call("list_dir", path=rel), tool_call("read_file", path="meu.txt")]
             return [steps[n]] if n < len(steps) else "ok"
         self.start(script)
-        other = self.req("POST", "/api/sessions", {"title": "segredo"})[1]["id"]
-        self.chat(other, "uma conversa privada")
+        ctx["rel"] = self.srv.sessions_dir.name
+        ctx["other"] = other = self.req("POST", "/api/sessions", {"title": "segredo"})[1]["id"]
+        self.assertEqual(self.chat(other, "uma conversa privada")[0], 200)
+        self.assertIn("uma conversa privada", json.dumps(self.history_file(other)))    # o segredo existe em disco
         ancestor = self.srv.sessions_dir.parent                                  # contém a raiz de sessões: é aceita
-        rel = self.srv.sessions_dir.name
         (ancestor / "meu.txt").write_text("conteúdo do projeto")
         sid = self.req("POST", "/api/sessions", {"folder": str(ancestor)})[1]["id"]
         status, events = self.chat(sid, "leia tudo")
         results = [e["message"]["content"] for e in events if e["type"] == "message" and e["message"]["role"] == "tool"]
         self.assertEqual(status, 200)
+        self.assertEqual(len(results), 4)
         for blocked in results[:3]:
             self.assertIn("dado privado do harness", blocked)
-        self.assertNotIn("uma conversa privada", json.dumps(events))
+        self.assertNotIn("uma conversa privada", json.dumps(events))             # ...mas não chega ao modelo da outra sessão
         self.assertFalse((self.srv.sessions_dir / "x").exists())
         self.assertEqual(results[3], "conteúdo do projeto")                     # o resto da pasta continua acessível
 
@@ -444,6 +451,14 @@ class SessionsApiTests(unittest.TestCase):
         self.assertLess(time.time() - start, 5)
         self.assertFalse((folder / "rodou.txt").exists())                        # nada foi executado
         self.assertEqual(context.trim_incomplete(self.history_file(sid)), self.history_file(sid))
+
+    def test_cross_site_requests_are_refused_by_fetch_metadata(self):
+        self.start([])
+        for site, expected in (("cross-site", 403), ("same-site", 403), ("same-origin", 200), ("none", 200)):
+            for path in ("/api/sessions", "/api/config", "/api/image?u=https%3A%2F%2Fexemplo.com%2Fa.png"):
+                status, body = self.req("GET", path, headers={"Sec-Fetch-Site": site})
+                blocked = status == 403 and "origem nao permitida" in json.dumps(body) if isinstance(body, dict) else b"origem nao permitida" in body
+                self.assertEqual(blocked, expected == 403, (site, path, status))
 
     def test_origin_lock_on_session_endpoints(self):
         self.start([])

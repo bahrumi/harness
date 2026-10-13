@@ -135,11 +135,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def _allowed(self):
         """Só aceita requisições feitas pela própria página: barra outros sites abertos no seu navegador
-        (que poderiam mandar POST/PUT/DELETE para localhost) e DNS rebinding."""
+        (que poderiam mandar requisições para localhost, inclusive GET por <img>) e DNS rebinding."""
         host = self.headers.get("Host", "")
         origin = self.headers.get("Origin")
         ok = not (HOST in LOOPBACK and (urllib.parse.urlsplit("//" + host).hostname or "") not in LOOPBACK)
         if origin is not None and urllib.parse.urlsplit(origin).netloc != host:
+            ok = False
+        # Fetch Metadata: navegadores atuais dizem de onde vem cada requisição, inclusive os GET de <img> e links,
+        # que não mandam Origin. "same-site" também sai: outro programa em outra porta de localhost é "same-site".
+        if self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"):
             ok = False
         if not ok:
             self._send(403, b'{"error":"origem nao permitida"}')
