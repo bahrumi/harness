@@ -17,6 +17,10 @@ Sem dependências além do Python 3.8+.
 - `agent.py` tem o loop: chama o modelo → executa as tools pedidas → devolve os resultados → repete até o modelo responder sem tools (máx. 25 passos, uma tool por passo).
 - O histórico (incluindo chamadas e resultados de tools) fica no `localStorage` do navegador e é reenviado a cada mensagem. O raciocínio (`<think>`) não entra no contexto.
 
+## Prompt de sistema
+
+Antes das suas mensagens, o servidor envia ao modelo um prompt de sistema (`DEFAULT_SYSTEM_PROMPT` em `agent.py`) com a pasta de trabalho, o ambiente detectado (distro, gerenciador de pacotes, ferramentas instaladas) e as regras de trabalho do agente. O botão **Prompt** no topo da UI abre um editor; as mudanças valem a partir da próxima mensagem e ficam no `localStorage`. **Restaurar padrão** (ou salvar o texto igual ao padrão) remove a personalização, e aí você volta a receber as melhorias do padrão. Mantenha `{workspace}` e `{environment}` no texto para o sistema preencher esses dados. O prompt do validador do modo bypass é separado (`validator.py`) e não é editável pela UI.
+
 ## Tools
 
 | tool | o que faz | confirmação |

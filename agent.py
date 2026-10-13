@@ -174,11 +174,10 @@ def environment_info() -> str:
     return "\n".join(lines)
 
 
-def system_prompt(workspace: Path) -> str:
-    return f"""Você é um agente que EXECUTA tarefas na máquina do usuário usando ferramentas. Workspace: {workspace} (caminhos relativos a ele).
+DEFAULT_SYSTEM_PROMPT = """Você é um agente que EXECUTA tarefas na máquina do usuário usando ferramentas. Workspace: {workspace} (caminhos relativos a ele).
 
 Ambiente real (não presuma outro sistema):
-{environment_info()}
+{environment}
 
 Como trabalhar:
 - Faça você mesmo. Nunca devolva uma lista de comandos para o usuário rodar: rode-os com run_command.
@@ -190,7 +189,13 @@ Como trabalhar:
 - Ao terminar, responda em poucas linhas o que foi feito e como usar."""
 
 
-def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 25, tools=None):
+def system_prompt(workspace: Path, template: str = None) -> str:
+    """Preenche {workspace} e {environment}. `template` é o prompt editado pelo usuário (se houver)."""
+    text = template if template and template.strip() else DEFAULT_SYSTEM_PROMPT
+    return text.replace("{workspace}", str(workspace)).replace("{environment}", environment_info())
+
+
+def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 25, tools=None, system=None):
     """Roda um turno do agente.
 
     history  mensagens anteriores (user/assistant/tool)
@@ -198,10 +203,11 @@ def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 2
     emit     callable(evento) — 'delta' durante o streaming e 'message' a cada mensagem completa
     approve  callable(nome, args) -> (permitido, motivo, senha_sudo), chamado antes de tools em NEEDS_APPROVAL
     tools    lista de tools oferecidas ao modelo (padrão: todas)
+    system   template do prompt de sistema editado pelo usuário (padrão: DEFAULT_SYSTEM_PROMPT)
     """
     tools = TOOLS if tools is None else tools
     offered = {t["function"]["name"] for t in tools}
-    msgs = [{"role": "system", "content": system_prompt(workspace)}, *history]
+    msgs = [{"role": "system", "content": system_prompt(workspace, system)}, *history]
     for _ in range(max_steps):
         content, thinking, calls = "", "", []
         for chunk in stream(msgs, tools):

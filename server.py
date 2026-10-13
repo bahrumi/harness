@@ -21,7 +21,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from agent import available_tools, run_turn, uses_sudo
+from agent import DEFAULT_SYSTEM_PROMPT, available_tools, run_turn, uses_sudo
 from validator import validate_command
 
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434").rstrip("/")
@@ -93,7 +93,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in ("/", "/index.html"):
             self._send(200, INDEX.read_bytes(), "text/html; charset=utf-8")
         elif self.path == "/api/config":
-            self._send(200, json.dumps({"model": MODEL, "workspace": str(WORKSPACE)}).encode())
+            self._send(200, json.dumps({"model": MODEL, "workspace": str(WORKSPACE),
+                                        "system_prompt": DEFAULT_SYSTEM_PROMPT}).encode())
         else:
             self._send(404, b'{"error":"not found"}')
 
@@ -150,7 +151,7 @@ class Handler(BaseHTTPRequestHandler):
         WORKSPACE.mkdir(parents=True, exist_ok=True)
         try:
             run_turn(data["messages"], ollama_stream(data.get("model") or MODEL), emit, approve, WORKSPACE,
-                     tools=available_tools(WEB))
+                     tools=available_tools(WEB), system=str(data.get("system_prompt") or "")[:20000])
         except (BrokenPipeError, ConnectionResetError):
             return  # navegador cancelou
         except Exception as e:

@@ -41,6 +41,15 @@
   .approval input[type=password] { flex:1 1 220px; font:inherit; color:var(--text); background:var(--bg); border:1px solid var(--border); border-radius:8px; padding:6px 10px; outline:none; }
   .approval input[type=password]:focus { border-color:var(--accent); }
   .approval .allow { background:var(--accent); border-color:var(--accent); color:#fff; }
+  dialog { width:min(720px, 94vw); border:1px solid var(--border); border-radius:12px; background:var(--panel); color:var(--text); padding:16px; }
+  dialog::backdrop { background:rgba(0,0,0,.5); }
+  dialog h2 { margin:0 0 4px; font-size:15px; }
+  dialog p { margin:0 0 10px; color:var(--muted); font-size:13px; }
+  dialog code { background:var(--bg); padding:1px 5px; border-radius:4px; }
+  dialog textarea { width:100%; height:52vh; max-height:none; font:13px/1.5 ui-monospace, Menlo, Consolas, monospace; }
+  dialog .row { display:flex; gap:8px; margin-top:12px; }
+  dialog .row .spacer { flex:1; }
+  dialog .primary { background:var(--accent); border-color:var(--accent); color:#fff; }
   .empty { color:var(--muted); text-align:center; margin-top:20vh; }
   form { padding:12px 16px 16px; border-top:1px solid var(--border); background:var(--panel); }
   form .wrap { flex-direction:row; align-items:flex-end; gap:8px; }
@@ -54,6 +63,7 @@
 <header>
   <h1>Harness Agent</h1>
   <span class="model" id="model"></span>
+  <button id="promptBtn" title="Editar o prompt de sistema enviado ao modelo antes das suas mensagens">Prompt</button>
   <label class="bypass" title="Um segundo Qwen, sem o contexto da conversa, valida cada comando. Se ele tiver dúvida, pergunta a você."><input type="checkbox" id="bypass"> Modo bypass</label>
   <button id="clear" title="Apaga a conversa e o contexto">Nova conversa</button>
 </header>
@@ -65,6 +75,18 @@
   </div>
 </form>
 
+<dialog id="promptDlg">
+  <h2>Prompt de sistema</h2>
+  <p>Enviado ao modelo antes das suas mensagens. Vale a partir da próxima mensagem. Mantenha <code>{workspace}</code> e <code>{environment}</code> para o sistema preencher a pasta de trabalho e os dados da sua máquina (distro, gerenciador de pacotes).</p>
+  <textarea id="promptText" spellcheck="false"></textarea>
+  <div class="row">
+    <button id="promptReset" type="button">Restaurar padrão</button>
+    <span class="spacer"></span>
+    <button id="promptCancel" type="button">Cancelar</button>
+    <button id="promptSave" type="button" class="primary">Salvar</button>
+  </div>
+</dialog>
+
 <script>
 const KEY = "harness-agent-history";
 const $ = id => document.getElementById(id);
@@ -72,6 +94,21 @@ const msgsEl = $("msgs"), logEl = $("log"), input = $("input"), sendBtn = $("sen
 let model = "";
 let history = load();           // [{role, content}] — é isso que dá contexto ao modelo
 let controller = null;
+const PKEY = "harness-system-prompt";
+let defaultPrompt = "";
+const customPrompt = () => { try { return localStorage.getItem(PKEY) || ""; } catch { return ""; } };
+function markPrompt() { $("promptBtn").textContent = customPrompt() ? "Prompt •" : "Prompt"; }
+$("promptBtn").addEventListener("click", () => { $("promptText").value = customPrompt() || defaultPrompt; $("promptDlg").showModal(); });
+$("promptCancel").addEventListener("click", () => $("promptDlg").close());
+$("promptReset").addEventListener("click", () => { $("promptText").value = defaultPrompt; });
+$("promptSave").addEventListener("click", () => {
+  const v = $("promptText").value;
+  try {
+    // igual ao padrão (ou vazio) = sem personalização, para continuar recebendo melhorias do padrão
+    if (!v.trim() || v.trim() === defaultPrompt.trim()) localStorage.removeItem(PKEY); else localStorage.setItem(PKEY, v);
+  } catch {}
+  markPrompt(); $("promptDlg").close(); input.focus();
+});
 const bypassEl = $("bypass");
 try { bypassEl.checked = localStorage.getItem("harness-bypass") === "1"; } catch {}
 bypassEl.addEventListener("change", () => { try { localStorage.setItem("harness-bypass", bypassEl.checked ? "1" : "0"); } catch {} });
@@ -272,7 +309,7 @@ async function send(text) {
     const res = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model, messages: history, bypass: bypassEl.checked }),
+      body: JSON.stringify({ model, messages: history, bypass: bypassEl.checked, system_prompt: customPrompt() }),
       signal: controller.signal,
     });
     if (!res.ok) throw new Error(res.statusText);
@@ -322,7 +359,7 @@ $("clear").addEventListener("click", () => {
   history = []; save(); redraw(); input.focus();
 });
 
-fetch("/api/config").then(r => r.json()).then(c => { model = c.model; $("model").textContent = c.model; }).catch(() => {});
+fetch("/api/config").then(r => r.json()).then(c => { model = c.model; defaultPrompt = c.system_prompt || ""; $("model").textContent = c.model; markPrompt(); }).catch(() => {});
 redraw();
 </script>
 </body>

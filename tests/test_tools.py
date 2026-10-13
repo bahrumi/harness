@@ -87,6 +87,18 @@ class OneToolPerStepTests(unittest.TestCase):
         self.assertEqual(msgs[-1]["content"], "feito")
 
 
+class CustomPromptTests(unittest.TestCase):
+    def test_custom_template_is_filled_and_braces_in_user_text_are_safe(self):
+        out = agent.system_prompt(Path("/w"), "Seja breve. Pasta: {workspace}. JSON: {\"a\": 1}. {environment}")
+        self.assertIn("Pasta: /w.", out)
+        self.assertIn('{"a": 1}', out)
+        self.assertIn("Sistema:", out)
+        self.assertNotIn("{environment}", out)
+
+    def test_blank_template_falls_back_to_default(self):
+        self.assertEqual(agent.system_prompt(Path("/w"), "  "), agent.system_prompt(Path("/w")))
+
+
 class SudoTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
