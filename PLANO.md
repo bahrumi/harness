@@ -1,0 +1,138 @@
+# Plano para completar o Harness
+
+Roteiro das próximas etapas. Cada etapa é pequena o bastante para um modelo implementar sozinho, com critério de pronto verificável. As etapas são **sequenciais**: várias mexem nos mesmos arquivos (`server.py`, `agent.py`, `static/index.html`).
+
+Status: ✅ feito · 🔄 em andamento · ⏳ pendente
+
+| # | Etapa | Status |
+|---|---|---|
+| E1 | Autoria das ações + infraestrutura de testes e2e | 🔄 |
+| E2 | Sessões no servidor (histórico e pasta por sessão) | ⏳ |
+| E3 | Sessões na interface (barra lateral) | ⏳ |
+| E4 | AGENTS.md (memória do projeto, por pasta) | ⏳ |
+| E5 | Ferramentas de código (`edit_file`, `search`, leitura por linhas) | ⏳ |
+| E6 | Qualidade do texto (amostragem, eco de marcas, repetição) | ⏳ |
+| E7 | Painel de configurações (cabeçalho limpo) | ⏳ |
+| E8 | Sandbox com Docker para `run_command` (opcional) | ⏳ |
+
+---
+
+## Regras para quem implementar (vale para todas as etapas)
+
+**Contexto do projeto.** Agente local que conversa com um modelo do Ollama (Qwen3 8B numa RTX 4060 Ti de 8 GB, contexto de 8192 tokens). O backend é Python **só com a stdlib** (`server.py` HTTP + SSE, `agent.py` loop de agente e tools, `context.py` compactação do contexto, `web.py` internet, `profiles.py`, `reviewer.py`, `validator.py`, `systemprompt.py`). O frontend é um único `static/index.html` com JS puro, mais `static/markdown.js`. Leia o `README.md` antes de começar: ele descreve cada comportamento.
+
+**Convenções**
+- Sem dependências novas, nem no Python nem no front (nada de CDN).
+- Textos da interface, mensagens de erro e comentários em português do Brasil. Comentário só onde explica um porquê, na densidade do código ao redor.
+- Toda mudança de comportamento vai para o `README.md` e para a tabela de status acima.
+- Testes: `python3 -m unittest discover -s tests` e `node --test tests/markdown.test.mjs` devem passar. Cada etapa adiciona testes do que fez (unitários e, quando houver interface, e2e).
+- Commit no fim da etapa (sem push), com a mensagem terminando nas linhas de atribuição que o orquestrador passar.
+
+**Invariantes de segurança. Nenhuma etapa pode enfraquecer:**
+1. A trava de origem do servidor (`_allowed`: `Origin` diferente ou `Host` não local → 403).
+2. A trava de rede interna (`web.check_url`, inclusive nos redirecionamentos) e a checagem de imagem pelo conteúdo (`web.image_info`).
+3. O confinamento das tools de arquivo à pasta de trabalho (`_safe_path`).
+4. A aprovação humana de `run_command` (salvo `AUTO_APPROVE` ou o validador no modo bypass) e a aprovação **sempre manual** de `sudo`. A senha do sudo nunca vai para histórico, log, evento ou saída.
+5. A trava de URLs de imagens (só URLs que vieram de busca ou do usuário).
+6. O Markdown escapa todo texto: nada vindo do modelo ou da web entra como HTML cru.
+7. A validação de nomes e caminhos (perfis e, a partir da E2, sessões): nada escapa da pasta raiz.
+
+---
+
+## E1. Autoria das ações + infraestrutura de testes e2e
+
+**Problema.** O modelo às vezes acha que **o usuário** executou o comando que falhou. Ele diz "você errou o comando" e para no meio, devolvendo o comando "certo" para o usuário rodar. Causa provável: o template de chat do Qwen3 entrega o resultado de cada tool como `<tool_response>` **dentro de um turno de usuário**. Para um modelo de 8B, a saída de erro parece ter vindo de você.
+
+**O que fazer**
+1. **Resultado atribuído.** O conteúdo de cada mensagem `tool` enviada ao modelo começa com uma linha que deixa claro quem agiu. Por exemplo: `[Resultado da ferramenta run_command que VOCÊ (o assistente) acabou de executar: g++ a.cpp -o a]`, seguida da saída. Isso acontece **só na cópia enviada ao modelo**, como as outras marcações da `context.py`. O histórico guardado, a interface e o resumo de ações (`action_outcome`, que lê `[exit N]` e `Erro:`) continuam vendo o resultado puro.
+2. **Regra no prompt padrão:** os resultados de ferramentas são de ações que você executou. Se algo falhou, o erro é do comando que você escreveu: corrija e rode de novo. Nunca diga que o usuário errou o comando, e nunca devolva comandos para ele rodar.
+3. **Empurrão automático.** Se o modelo encerrar o turno (resposta sem tool call) e a resposta final contiver um bloco de código de shell, ou mandar o usuário rodar algo, **depois de uma ação que falhou neste pedido**, o harness dá mais uma volta. Ele acrescenta uma mensagem curta do sistema ("Você parou e devolveu um comando ao usuário. Execute-o você mesmo com run_command, ou explique por que não pode."), no máximo 1 vez por pedido. A mensagem não aparece como bolha do usuário: siga o padrão do `check_images`, uma chamada sintética oculta.
+4. **Infra e2e reutilizável** em `tests/e2e/`:
+   - Um Ollama falso programável (respostas por roteiro).
+   - O `server.Handler` numa thread.
+   - O Playwright com o Chromium (`/opt/pw-browsers/chromium` neste ambiente).
+   - Os testes são **pulados** se o Playwright não estiver instalado.
+
+**Pronto quando:** testes unitários cobrindo os itens 1 a 3, um e2e que reproduz "modelo falha e devolve o comando" e mostra que o harness continua sozinho, e README atualizado.
+
+## E2. Sessões no servidor
+
+**Objetivo.** Igual ao Claude Code: cada **sessão** é uma conversa ligada a uma **pasta**. O histórico passa a viver no servidor, e não mais no `localStorage`.
+
+**Modelo de dados**
+- `SESSIONS_DIR` (padrão `./sessions`, no `.gitignore`). Cada sessão em `sessions/<id>/meta.json` (`id`, `title`, `folder`, `created`, `updated`) e `sessions/<id>/history.json` (lista de mensagens no formato atual).
+- `id` com caracteres seguros, ordenável no tempo (ex.: `20261013-2050-ab12cd`).
+- `folder`: caminho absoluto. Sem pasta informada, usa `WORKSPACE/<slug>`.
+  - Caminho informado: tem de ser absoluto. Recusa `/`, a própria home e qualquer coisa dentro de `SESSIONS_DIR`. Cria a pasta se não existir.
+  - Várias sessões podem usar a mesma pasta.
+
+**API**
+- `GET /api/sessions`: lista ordenada por `updated` decrescente.
+- `POST /api/sessions` com `{title?, folder?, history?}`: cria. O `history` só serve para importar a conversa antiga do navegador.
+- `GET /api/sessions/<id>`: devolve `meta` e o histórico.
+- `PUT /api/sessions/<id>` com `{title}`: renomeia.
+- `DELETE /api/sessions/<id>`: apaga a sessão, **nunca a pasta**.
+- `POST /api/sessions/<id>/chat` com `{message, profile, bypass, review, think}`: devolve o mesmo stream SSE de hoje.
+  - O servidor acrescenta a mensagem do usuário ao histórico e roda o `run_turn` com a pasta da sessão como workspace.
+  - Grava cada mensagem completa assim que ela é emitida.
+  - No fim, ou se o cliente desconectar ("Parar" ou troca de sessão), remove chamadas de tool sem resultado (a lógica do `trimIncomplete` passa para o servidor).
+  - Uma sessão só tem um pedido em andamento por vez. Um segundo pedido recebe 409.
+- O `POST /api/chat` sem estado continua existindo, por compatibilidade com os testes.
+- O título padrão é o começo da primeira mensagem do usuário.
+
+**Pronto quando:** testes da API, incluindo nomes e caminhos inválidos, pedido concorrente com 409, desconexão no meio gravando só mensagens completas, e as tools confinadas à pasta da sessão. README atualizado.
+
+## E3. Sessões na interface
+
+- **Barra lateral à esquerda**, recolhível em telas estreitas:
+  - botão **Nova sessão**;
+  - lista com título, pasta abreviada e quando foi usada; a sessão ativa fica destacada;
+  - renomear (✎) e excluir (com confirmação, avisando que a pasta não é apagada).
+- **Nova sessão**: diálogo com título opcional e pasta (campo de texto, sugestões das pastas já usadas, ou "pasta nova em workspace/").
+- **Cabeçalho**: mostra o título e a pasta da sessão ativa. "Nova conversa" vira "Nova sessão".
+- **Sessão ativa**: guardada no `localStorage`. Trocar de sessão durante um pedido interrompe o pedido, como o `convId` faz hoje, e o servidor grava o que já estava completo.
+- **Migração**: se existir `harness-agent-history` no `localStorage` e nenhuma sessão, cria a sessão "Conversa importada" com esse histórico e apaga a chave.
+- **Envio**: o chat usa `POST /api/sessions/<id>/chat`, e o cliente não manda mais o histórico.
+
+**Pronto quando:** e2e cobrindo criar, trocar, renomear e excluir sessões, mensagens indo para a sessão certa, troca no meio de um pedido sem vazamento, migração e recarregar a página reabrindo a sessão ativa.
+
+## E4. AGENTS.md (memória do projeto)
+
+- **Arquivo**: `<pasta da sessão>/AGENTS.md`. Como fica na pasta, vale para todas as sessões que usam a mesma pasta.
+- **Leitura**: o harness lê o arquivo a cada mensagem e o inclui no prompt de sistema numa seção "AGENTS.md do projeto", depois do ambiente e antes da personalidade. O limite é de 6000 caracteres; acima disso, entra o começo, com uma nota.
+- **Tool `project_notes`**, com `{section, text}`: acrescenta um item na seção `## <section>` e cria a seção se faltar. Na primeira escrita, cria o arquivo com um modelo: Visão geral, Como rodar e testar, Estrutura, Decisões e convenções, Pendências. A tool não pede aprovação, porque só escreve esse arquivo.
+- **Regras no prompt padrão**:
+  - O que anotar: como compilar, rodar e testar, a estrutura, decisões e preferências do usuário para aquele projeto.
+  - Itens curtos, sem duplicar, sem anotar coisas passageiras.
+  - Leia o AGENTS.md antes de começar.
+- **Na interface**: botão **AGENTS.md** no cabeçalho da sessão, que abre um diálogo para ver e editar. API: `GET`/`PUT /api/sessions/<id>/agents-md`.
+
+**Pronto quando:** testes da tool (seções, criação, limite) e da injeção no prompt, e2e do editor, e README atualizado.
+
+## E5. Ferramentas de código
+
+- **`edit_file(path, old, new)`**: troca exata e única, como o Edit do Claude. Os erros são úteis:
+  - "não encontrado", mostrando as linhas mais parecidas;
+  - "aparece N vezes: inclua mais contexto".
+  Isso evita que o modelo reescreva o arquivo inteiro com `write_file`.
+- **`read_file`** com `start_line`/`end_line` e numeração de linhas na saída, com um aviso de que a numeração não faz parte do arquivo.
+- **`search(pattern, path?, glob?)`**: regex Python nos arquivos da pasta, no formato `arquivo:linha: texto`, com até 50 resultados e ignorando `.git`, `node_modules` e binários.
+- **`list_dir`** com `depth` opcional.
+- O prompt padrão passa a orientar: ler, depois `edit_file`; `write_file` só para arquivo novo.
+
+## E6. Qualidade do texto
+
+- **Amostragem configurável** (`temperature`, `top_p`, `top_k`, `presence_penalty`, `repeat_penalty`, `repeat_last_n`). O padrão é "o do Modelfile", ou seja, não enviar nada. A recomendação da Qwen fica documentada: com raciocínio, 0.6/0.95/20; sem raciocínio, 0.7/0.8/20; `presence_penalty` moderado, porque valores altos causam mistura de idiomas.
+- **Filtro de eco**: remove da resposta do modelo as linhas que imitam marcas do sistema, como `[Ações executadas nesta resposta: ...]` e o cabeçalho "Pedido atual do usuário".
+- **Fechamento**: suavizar a regra de fechamento do prompt padrão, para não gerar a mesma frase em toda resposta.
+
+## E7. Painel de configurações
+
+- Um botão ⚙ no cabeçalho abre um painel com: Raciocínio, Modo bypass, Mostrar pesquisas, Revisar português e a amostragem da E6.
+- O cabeçalho fica com: sessão, perfil, Perfis…, Prompt…, AGENTS.md e ⚙.
+
+## E8. Sandbox com Docker (opcional)
+
+- `SANDBOX=docker`: um contêiner por pasta de sessão, com a pasta montada em `/work` e a rede configurável.
+- O `run_command` passa a usar `docker exec`, e assim dá para ligar o `AUTO_APPROVE` com segurança.
+- A imagem base e as instruções ficam no README.
