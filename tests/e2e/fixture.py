@@ -268,7 +268,9 @@ class E2ETestCase(unittest.TestCase):
         self._closers.append(pw.stop)
         browser = launch_browser(pw)
         self._closers.append(browser.close)
-        self.page = browser.new_page()
+        self.context = browser.new_context()           # um contexto explícito: dá para abrir outra aba nele
+        self._closers.append(self.context.close)
+        self.page = self.context.new_page()
         self.page.set_default_timeout(15000)
         self.page.goto(self.srv.url)
         return self.page

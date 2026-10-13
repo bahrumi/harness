@@ -9,7 +9,7 @@ Status: ✅ feito · 🔄 em andamento · ⏳ pendente
 | E1 | Autoria das ações + infraestrutura de testes e2e | ✅ |
 | E2 | Sessões no servidor (histórico e pasta por sessão) | ✅ |
 | T | Internet via Tor + auditoria de privacidade | ✅ |
-| E3 | Sessões na interface (barra lateral) | ⏳ |
+| E3 | Sessões na interface (barra lateral) | ✅ |
 | E4 | AGENTS.md (memória do projeto, por pasta) | ⏳ |
 | E5 | Ferramentas de código (`edit_file`, `search`, leitura por linhas) | ⏳ |
 | E6 | Qualidade do texto (amostragem, eco de marcas, repetição) | ⏳ |
@@ -146,6 +146,15 @@ Status: ✅ feito · 🔄 em andamento · ⏳ pendente
 - **Tor**: o indicador e a opção do Tor (etapa T) vão para a nova interface.
 
 **Pronto quando:** e2e cobrindo criar, trocar, renomear e excluir sessões, mensagens indo para a sessão certa, troca no meio de um pedido sem vazamento, migração e recarregar a página reabrindo a sessão ativa.
+
+**Como ficou (decisões além do texto acima):**
+- O título "Harness Agent" saiu do cabeçalho e foi para o topo da barra lateral; o cabeçalho mostra o título e a pasta da sessão ativa. Há um `<span id="sessExtra">` vazio ao lado deles para o botão AGENTS.md da E4.
+- Renomear usa um `prompt()` do navegador; excluir usa `confirm()` (o texto avisa que a pasta não é apagada e mostra o caminho); erros de renomear/excluir vão num `alert()`.
+- O cliente mantém uma cópia do histórico só para desenhar, atualizada pelos eventos `message`; no fim do pedido aplica a mesma regra do servidor (`trimIncomplete`, pergunta sem resposta sai). Não há escrita do histórico no `localStorage` nem o listener de `storage`.
+- 409 ao enviar: a mensagem de erro aparece, o balão da pergunta sai e o texto volta para a caixa. Logo depois de um "Parar" na mesma sessão (até 15 s), o envio tenta de novo a cada 1 s (até 10 vezes) enquanto recebe 409, porque o servidor leva alguns segundos para notar a desconexão.
+- Sessão ocupada ao ser aberta (outra aba, ou o pedido que acabou de ser interrompido): aviso abaixo da conversa e consulta a cada 1 s por até 90 s; depois disso, a recarga fica para quando a janela voltar a ter foco.
+- Se a importação do histórico antigo falhar (ex.: histórico inválido), a chave fica no navegador, uma sessão vazia é criada e o erro aparece na conversa.
+- O fixture dos e2e passou a abrir a página num contexto explícito (`self.context`), para um teste abrir uma segunda aba no mesmo `localStorage`.
 
 ## E4. AGENTS.md (memória do projeto)
 

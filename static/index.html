@@ -10,13 +10,52 @@
     :root { --bg:#f6f7f9; --panel:#fff; --border:#dfe2e8; --text:#1b1e26; --muted:#667085; --accent:#3d5afe; --user:#e8edff; }
   }
   * { box-sizing: border-box; }
-  body { margin:0; height:100dvh; display:flex; flex-direction:column; background:var(--bg); color:var(--text);
+  body { margin:0; height:100dvh; display:flex; background:var(--bg); color:var(--text); overflow:hidden;
          font:15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  #main { flex:1; min-width:0; height:100dvh; display:flex; flex-direction:column; }
   header { display:flex; align-items:center; gap:12px; padding:10px 16px; border-bottom:1px solid var(--border); background:var(--panel); flex-wrap:wrap; row-gap:6px; }
-  header h1, header button, header label, header select, header .model { white-space:nowrap; }
-  #clear { margin-left:auto; }
-  header h1 { font-size:15px; margin:0; font-weight:600; }
-  header .model { color:var(--muted); font-size:13px; flex:1; }
+  header button, header label, header select, header .model { white-space:nowrap; }
+  header .model { color:var(--muted); font-size:13px; }
+  .sess-head { flex:1 1 200px; min-width:0; line-height:1.3; }
+  #sessTitle { font-size:15px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #sessFolder { font:12px ui-monospace, Menlo, Consolas, monospace; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #sessExtra:empty { display:none; }
+  #menuBtn { display:none; padding:6px 10px; }
+  /* barra lateral de sessões; vira gaveta sobreposta em telas estreitas */
+  #sidebar { width:260px; flex:none; height:100dvh; display:flex; flex-direction:column; background:var(--panel); border-right:1px solid var(--border); }
+  .side-head { display:flex; flex-direction:column; gap:10px; padding:12px; border-bottom:1px solid var(--border); }
+  .side-head .brand { font-weight:600; font-size:15px; }
+  #newSess { width:100%; text-align:left; }
+  #sessList { flex:1; overflow-y:auto; padding:8px; display:flex; flex-direction:column; gap:2px; }
+  #sessList > p { color:var(--muted); font-size:13px; padding:4px 6px; margin:0; }
+  .sess-item { display:flex; align-items:center; border:1px solid transparent; border-radius:8px; }
+  .sess-item:hover { background:var(--bg); }
+  .sess-item.active { background:var(--user); border-color:var(--accent); }
+  .sess-open { flex:1; min-width:0; text-align:left; border:0; background:none; padding:6px 4px 6px 8px; border-radius:8px; color:var(--text); }
+  .sess-name { display:flex; align-items:center; gap:6px; font-size:14px; }
+  .sess-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+  .sess-title.untitled { color:var(--muted); font-style:italic; }
+  .sess-busy { flex:none; width:8px; height:8px; border-radius:50%; background:var(--accent); animation:pulse 1.2s ease-in-out infinite; }
+  .sess-sub { display:flex; gap:6px; font-size:12px; color:var(--muted); line-height:1.4; }
+  .sess-folder { font-family:ui-monospace, Menlo, Consolas, monospace; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+  .sess-when { flex:none; margin-left:auto; }
+  .sess-act { flex:none; border:0; background:none; padding:4px 5px; font-size:13px; line-height:1; color:var(--muted); opacity:0; }
+  .sess-item:hover .sess-act, .sess-item.active .sess-act, .sess-act:focus-visible { opacity:1; }
+  .sess-act:hover { color:var(--text); }
+  @media (hover:none) { .sess-act { opacity:1; } }
+  #scrim { display:none; }
+  .sess-note { padding:8px 16px; font-size:13px; color:var(--muted); border-top:1px solid var(--border); background:var(--panel); text-align:center; }
+  .sess-note[hidden] { display:none; }
+  @media (max-width:900px) {
+    #menuBtn { display:inline-block; }
+    #sidebar { position:fixed; z-index:30; left:0; top:0; bottom:0; width:min(280px, 85vw); transform:translateX(-100%); visibility:hidden;
+               transition:transform .2s ease, visibility .2s; box-shadow:0 0 24px rgba(0,0,0,.35); }
+    body.drawer-open #sidebar { transform:none; visibility:visible; }
+    body.drawer-open #scrim { display:block; position:fixed; inset:0; z-index:25; background:rgba(0,0,0,.45); }
+    .sess-act { opacity:1; }
+  }
+  .radio-row { display:flex; align-items:baseline; gap:8px; margin:6px 0; cursor:pointer; }
+  .radio-row code { word-break:break-all; }
   button { font:inherit; cursor:pointer; border:1px solid var(--border); background:var(--panel); color:var(--text); border-radius:8px; padding:6px 12px; }
   button:hover { border-color:var(--accent); }
   #log { flex:1; overflow-y:auto; padding:16px; }
@@ -123,8 +162,8 @@
   dialog .row .spacer { flex:1; }
   dialog .primary { background:var(--accent); border-color:var(--accent); color:#fff; }
   .empty { color:var(--muted); text-align:center; margin-top:20vh; }
-  form { padding:12px 16px 16px; border-top:1px solid var(--border); background:var(--panel); }
-  form .wrap { flex-direction:row; align-items:flex-end; gap:8px; }
+  #form { padding:12px 16px 16px; border-top:1px solid var(--border); background:var(--panel); }
+  #form .wrap { flex-direction:row; align-items:flex-end; gap:8px; }
   textarea { flex:1; resize:none; max-height:200px; font:inherit; color:var(--text); background:var(--bg);
              border:1px solid var(--border); border-radius:10px; padding:10px 12px; outline:none; }
   textarea:focus { border-color:var(--accent); }
@@ -134,13 +173,25 @@
   #torBtn.on { border-color:#3fb27f; } #torBtn.off { color:var(--muted); } #torBtn.down { border-color:#c0475a; color:#e46d80; }
   label.check { display:flex; align-items:center; gap:8px; margin:8px 0; cursor:pointer; }
   #torMsg { min-height:1.2em; }
+  #sessMsg { min-height:1.2em; color:#e46d80; }
   #torMsg.ok { color:#3fb27f; } #torMsg.bad { color:#e46d80; }
 </style>
 </head>
 <body>
+<aside id="sidebar" aria-label="Sessões">
+  <div class="side-head">
+    <span class="brand">Harness Agent</span>
+    <button id="newSess" type="button" title="Cria uma sessão: uma conversa nova ligada a uma pasta de trabalho">+ Nova sessão</button>
+  </div>
+  <nav id="sessList"></nav>
+</aside>
+<div id="scrim"></div>
+<div id="main">
 <header>
+  <button id="menuBtn" type="button" title="Sessões" aria-label="Abrir a lista de sessões">☰</button>
   <span class="avatar" id="headerAvatar">IA</span>
-  <h1>Harness Agent</h1>
+  <div class="sess-head"><div id="sessTitle"></div><div id="sessFolder"></div></div>
+  <span id="sessExtra"></span><!-- ações da sessão ativa (a E4 põe aqui o botão AGENTS.md) -->
   <span class="model" id="model"></span>
   <select id="profileSel" title="Perfil do modelo: define a foto e a personalidade"></select>
   <button id="profBtn" title="Criar e editar perfis (foto + personalidade + modelo)">Perfis…</button>
@@ -152,16 +203,40 @@
   <label class="bypass" title="As pesquisas (busca, leitura de páginas, imagens) ficam ocultas e só aparece uma linha de status enquanto o modelo trabalha. Marque para ver os blocos."><input type="checkbox" id="showResearch"> Mostrar pesquisas</label>
   <label class="bypass" title="Uma segunda chamada ao modelo, sem o contexto da conversa, procura erros claros de português (conjugação, concordância, palavras inexistentes, caracteres chineses) e corrige só esses trechos. Mostra o que mudou."><input type="checkbox" id="review"> Revisar português</label>
   <button id="torBtn" class="off" title="Pesquisas do agente pelo Tor: o provedor não vê o que é pesquisado e os sites não veem quem pesquisa">🧅 Tor</button>
-  <button id="clear" title="Apaga a conversa e o contexto">Nova conversa</button>
 </header>
 <div id="log"><div class="wrap" id="msgs"></div></div>
+<div id="sessNote" class="sess-note" hidden></div>
 <form id="form">
   <div class="wrap">
     <textarea id="input" rows="1" placeholder="Escreva uma mensagem… (Enter envia, Shift+Enter quebra linha)" autofocus></textarea>
     <button id="send" type="submit">Enviar</button>
   </div>
-  <div class="wrap"><div id="ctx" class="ctx" title="Estimativa do que vai para o modelo a cada mensagem. Quando a janela enche, o histórico antigo é compactado e depois descartado, e o modelo passa a esquecer o começo da conversa: nesse caso use Nova conversa."></div></div>
+  <div class="wrap"><div id="ctx" class="ctx" title="Estimativa do que vai para o modelo a cada mensagem. Quando a janela enche, o histórico antigo é compactado e depois descartado, e o modelo passa a esquecer o começo da conversa: nesse caso comece uma Nova sessão."></div></div>
 </form>
+</div>
+
+<dialog id="sessDlg">
+  <h2>Nova sessão</h2>
+  <p>Uma sessão é uma conversa ligada a uma <b>pasta de trabalho</b>: os arquivos que o agente lê e escreve ficam nela, e os comandos começam nela. O histórico fica guardado no servidor.</p>
+  <div class="field">
+    <label for="sessTitleIn">Título (opcional: sem título, vira o começo da primeira mensagem)</label>
+    <input id="sessTitleIn" class="txt" maxlength="120" autocomplete="off" placeholder="Ex.: Site da padaria">
+  </div>
+  <div class="field">
+    <label>Pasta</label>
+    <label class="radio-row"><input type="radio" name="sessFolderMode" id="sessFolderNew" value="new" checked> <span>Pasta nova em <code id="sessRoot"></code></span></label>
+    <label class="radio-row"><input type="radio" name="sessFolderMode" id="sessFolderPick" value="pick"> <span>Usar uma pasta</span></label>
+    <input id="sessFolderIn" class="txt" list="folderList" autocomplete="off" spellcheck="false" maxlength="4096" placeholder="~/projetos/meu-app" disabled>
+    <datalist id="folderList"></datalist>
+    <p class="hint">Caminho absoluto ou começando com <code>~</code>. Não pode ser <code>/</code> nem a sua pasta pessoal inteira. Se a pasta não existir, ela é criada. Várias sessões podem usar a mesma pasta.</p>
+  </div>
+  <p id="sessMsg"></p>
+  <div class="row">
+    <span class="spacer"></span>
+    <button id="sessCancel" type="button">Cancelar</button>
+    <button id="sessCreate" type="button" class="primary">Criar sessão</button>
+  </div>
+</dialog>
 
 <dialog id="sysDlg">
   <h2>Prompt de sistema (global)</h2>
@@ -258,13 +333,14 @@
 
 <script src="/markdown.js"></script>
 <script>
-const KEY = "harness-agent-history";
+const OLD_HISTORY_KEY = "harness-agent-history";   // histórico antigo do navegador: só lido uma vez, para a migração
+const SESSKEY = "harness-session";
 const $ = id => document.getElementById(id);
 const msgsEl = $("msgs"), logEl = $("log"), input = $("input"), sendBtn = $("send");
 let model = "";
-let history = load();           // [{role, content}] — é isso que dá contexto ao modelo
+let history = [];                // cópia local do histórico da sessão ativa, só para desenhar: o histórico vive no servidor
 let controller = null;
-let convId = 0;                  // muda a cada "Nova conversa": um pedido em andamento da conversa anterior não pode mais escrever nada
+let convId = 0;                  // muda a cada troca de sessão: um pedido em andamento da sessão anterior não pode mais escrever nada
 // ---- perfis: foto (só para a interface) + personality.md (único texto que o modelo recebe). Tudo vive em profiles/ no servidor.
 const enc = encodeURIComponent;
 const PROFKEY = "harness-profile";
@@ -278,7 +354,7 @@ async function api(method, path, body) {
   const r = await fetch(path, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
   let j = {};
   try { j = await r.json(); } catch {}
-  if (!r.ok) throw new Error(j.error || r.statusText);
+  if (!r.ok) throw Object.assign(new Error(j.error || r.statusText), { status: r.status });
   return j;
 }
 function paintAvatar(el, url) {                      // foto num elemento específico (lista, prévia do editor)
@@ -626,13 +702,6 @@ const bypassEl = $("bypass");
 try { bypassEl.checked = localStorage.getItem("harness-bypass") === "1"; } catch {}
 bypassEl.addEventListener("change", () => { try { localStorage.setItem("harness-bypass", bypassEl.checked ? "1" : "0"); } catch {} });
 
-function load() {
-  try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch { return []; }
-}
-function save() {
-  try { localStorage.setItem(KEY, JSON.stringify(history)); } catch {}
-}
-
 // Separa <think>…</think> (Qwen3) da resposta final.
 function splitThink(text) {
   const m = text.match(/^\s*<think>([\s\S]*?)(<\/think>|$)/);
@@ -852,7 +921,7 @@ function trimIncomplete(turn) {
 
 function showUsage(u) {                         // quanto da janela de contexto este pedido está usando (estimativa)
   const el = $("ctx"), k = n => (n / 1000).toFixed(1) + "k", ratio = u.tokens / u.num_ctx;
-  el.textContent = `contexto ≈ ${k(u.tokens)} / ${k(u.num_ctx)} tokens` + (u.compacted ? " · histórico antigo compactado: se ele esquecer o começo, use Nova conversa" : "");
+  el.textContent = `contexto ≈ ${k(u.tokens)} / ${k(u.num_ctx)} tokens` + (u.compacted ? " · histórico antigo compactado: se ele esquecer o começo, comece uma nova sessão" : "");
   el.className = "ctx" + (u.compacted || ratio > 0.97 ? " full" : ratio > 0.8 ? " warn" : "");
 }
 
@@ -871,17 +940,18 @@ function addReview(bubble, edits) {            // o que o revisor trocou: antes 
 }
 
 async function send(text) {
-  const myConv = convId;
+  if (!activeSid) await sessionsReady;
+  const sid = activeSid, myConv = convId;
+  if (!sid) { addMsg("error", "Erro: nenhuma sessão aberta. Crie uma em “+ Nova sessão”."); input.value = text; return; }
   if (history.length === 0) msgsEl.textContent = "";
   history.push({ role: "user", content: text });
-  save();
-  addMsg("user", text);
+  const userEl = addMsg("user", text);
 
   const turn = [], pending = [];
   let cur = null, failed = false, lastReview = null, statusEl = null;
   let thinkTimer = null, thinkSince = 0;
   function paintStatus(t) {
-    if (!t) { if (statusEl) statusEl.remove(); statusEl = null; return; }
+    if (!t || myConv !== convId) { if (statusEl) statusEl.remove(); statusEl = null; return; }
     if (!statusEl) { statusEl = document.createElement("div"); statusEl.className = "status"; }
     statusEl.textContent = t;
     msgsEl.append(statusEl);                   // sempre no fim da conversa
@@ -939,14 +1009,26 @@ async function send(text) {
     scrollDown();
   }
 
+  let busyElsewhere = false;
   try {
-    const res = await fetch("/api/chat", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model: (activeProfile() && activeProfile().model) || model, messages: history, bypass: bypassEl.checked, review: reviewEl.checked, think: thinkMode() !== "off", profile: activeId }),
-      signal: controller.signal,
-    });
-    if (!res.ok) throw new Error(res.statusText);
+    let res;
+    // logo depois de um "Parar", o servidor leva alguns segundos para notar a desconexão e liberar a sessão
+    for (let tries = 0; ; tries++) {
+      res = await fetch(`/api/sessions/${enc(sid)}/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: text, model: (activeProfile() && activeProfile().model) || model, bypass: bypassEl.checked, review: reviewEl.checked, think: thinkMode() !== "off", profile: activeId }),
+        signal: controller.signal,
+      });
+      if (res.status !== 409 || tries >= 10 || !(lastStop.sid === sid && Date.now() - lastStop.t < 15000)) break;
+      setStatus("Esperando o pedido interrompido terminar…");
+      await new Promise(r => setTimeout(r, 1000));
+      if (myConv !== convId) throw new DOMException("trocou de sessão", "AbortError");
+    }
+    if (res.ok && lastStop.sid === sid) startThinking();   // a espera acima tomou a linha de status
+    if (res.status === 409) { busyElsewhere = true; throw new Error("Esta sessão já está processando um pedido (talvez em outra aba). Espere terminar ou pare o pedido lá."); }
+    if (!res.ok) { let e = ""; try { e = (await res.json()).error; } catch {} throw new Error(e || res.statusText); }
+    loadSessions();                            // a lista mostra a sessão ocupada (e o título automático)
     const reader = res.body.getReader();
     const dec = new TextDecoder();
     let buf = "";
@@ -962,18 +1044,25 @@ async function send(text) {
       }
     }
   } catch (err) {
-    if (err.name !== "AbortError") { failed = true; addMsg("error", "Erro: " + err.message); }
+    if (err.name !== "AbortError" && myConv === convId) { failed = true; addMsg("error", "Erro: " + err.message); }
   }
 
   setStatus("");
-  if (myConv !== convId) return;               // "Nova conversa" no meio do pedido: nada dele entra na conversa nova
-  const kept = trimIncomplete(turn);
-  history.push(...kept);
-  if (failed && !kept.length) history.pop();   // pergunta sem resposta não fica no contexto
-  save();
+  if (myConv !== convId) return;               // trocou de sessão no meio do pedido: nada dele entra na sessão nova
+  if (busyElsewhere) {                         // o servidor não gravou a pergunta: devolve o texto para a caixa
+    history.pop(); userEl.remove();
+    if (!input.value) { input.value = text; autosize(); }
+  } else {
+    // mesma regra que o servidor aplica ao gravar: sem chamadas de tool pela metade; pergunta sem resposta sai
+    const kept = trimIncomplete(turn);
+    history.push(...kept);
+    if (failed && !kept.length) history.pop();
+  }
   controller = null;
   setBusy(false);
   input.focus();
+  await loadSessions();
+  if (myConv === convId) seenUpdated = (sessions.find(s => s.id === sid) || {}).updated || seenUpdated;
 }
 
 $("form").addEventListener("submit", e => {
@@ -984,24 +1073,259 @@ $("form").addEventListener("submit", e => {
   autosize();
   send(text);
 });
-sendBtn.addEventListener("click", () => { if (controller) controller.abort(); });
+sendBtn.addEventListener("click", () => { if (controller) { lastStop = { sid: activeSid, t: Date.now() }; controller.abort(); } });
 input.addEventListener("keydown", e => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("form").requestSubmit(); }
 });
 function autosize() { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 200) + "px"; }
 input.addEventListener("input", autosize);
-$("clear").addEventListener("click", () => {
-  convId++;                                    // invalida qualquer pedido em andamento
-  if (controller) controller.abort();
-  controller = null; setBusy(false);
-  history = []; save(); redraw(); $("ctx").textContent = ""; input.focus();
+
+// ---- sessões: cada conversa vive no servidor, ligada a uma pasta. Aqui só a lista, a sessão ativa e a cópia para desenhar.
+let sessions = [], activeSid = "", activeMeta = null, workspaceRoot = "";
+let seenUpdated = "";            // `updated` da sessão ativa quando o histórico foi carregado (outra aba pode mudá-lo)
+let selSeq = 0;                  // muda a cada seleção: respostas e esperas de uma seleção antiga são ignoradas
+let lastStop = { sid: "", t: 0 };
+let markSessionsReady;
+const sessionsReady = new Promise(r => { markSessionsReady = r; });
+
+function shortFolder(path) {                         // os 2 últimos componentes: ".../projetos/site"
+  const parts = String(path || "").split("/").filter(Boolean);
+  return parts.length > 2 ? "…/" + parts.slice(-2).join("/") : (path || "");
+}
+function ago(iso) {                                  // quando a sessão foi usada, em relação a agora
+  const t = Date.parse(iso);
+  if (isNaN(t)) return "";
+  const secs = (Date.now() - t) / 1000, d = new Date(t), now = new Date();
+  if (secs < 60) return "agora";
+  if (secs < 3600) return `há ${Math.floor(secs / 60)} min`;
+  const day = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((day(now) - day(d)) / 86400000);
+  if (days <= 0 || secs < 6 * 3600) return `há ${Math.floor(secs / 3600)} h`;
+  if (days === 1) return "ontem";
+  return d.toLocaleDateString("pt-BR", d.getFullYear() === now.getFullYear() ? { day: "numeric", month: "short" } : { day: "numeric", month: "short", year: "numeric" });
+}
+const titleOf = s => (s && s.title) || "Sem título";
+
+function renderSessions() {
+  const box = $("sessList");
+  box.textContent = "";
+  if (!sessions.length) { const e = document.createElement("p"); e.textContent = "Nenhuma sessão ainda."; box.append(e); }
+  sessions.forEach(s => {
+    const row = document.createElement("div"), open = document.createElement("button");
+    row.className = "sess-item" + (s.id === activeSid ? " active" : "");
+    row.dataset.id = s.id;
+    open.type = "button"; open.className = "sess-open";
+    open.title = `${titleOf(s)}\n${s.folder}`;
+    const name = document.createElement("span"), title = document.createElement("span");
+    name.className = "sess-name";
+    title.className = "sess-title" + (s.title ? "" : " untitled");
+    title.textContent = titleOf(s);                  // títulos e caminhos são sempre texto, nunca HTML
+    name.append(title);
+    if (s.busy) { const b = document.createElement("span"); b.className = "sess-busy"; b.title = "processando um pedido"; name.append(b); }
+    const sub = document.createElement("span"), folder = document.createElement("span"), when = document.createElement("span");
+    sub.className = "sess-sub";
+    folder.className = "sess-folder"; folder.textContent = shortFolder(s.folder); folder.title = s.folder;
+    when.className = "sess-when"; when.textContent = ago(s.updated);
+    sub.append(folder, when);
+    open.append(name, sub);
+    open.onclick = () => selectSession(s.id);
+    const act = (txt, cls, tip, fn) => { const b = document.createElement("button"); b.type = "button"; b.className = "sess-act " + cls; b.textContent = txt; b.title = tip; b.setAttribute("aria-label", tip); b.onclick = fn; return b; };
+    row.append(open, act("✎", "rename", "Renomear", () => renameSession(s)), act("🗑", "del", "Excluir", () => deleteSession(s)));
+    box.append(row);
+  });
+}
+setInterval(renderSessions, 60000);                  // "há 5 min" envelhece
+
+function paintHeader() {
+  const m = activeMeta;
+  $("sessTitle").textContent = m ? titleOf(m) : "";
+  $("sessTitle").title = m ? titleOf(m) : "";
+  $("sessFolder").textContent = m ? m.folder : "";
+  $("sessFolder").title = m ? `Pasta de trabalho da sessão: ${m.folder}` : "";
+  document.title = m && m.title ? `${m.title} · Harness Agent` : "Harness Agent";
+}
+
+async function loadSessions() {
+  try { sessions = (await api("GET", "/api/sessions")).sessions || []; }
+  catch (e) { renderSessions(); const p = document.createElement("p"); p.textContent = "Não consegui listar as sessões: " + e.message; $("sessList").append(p); return false; }
+  const cur = sessions.find(s => s.id === activeSid);
+  if (cur && activeMeta) { activeMeta = { ...activeMeta, ...cur }; paintHeader(); }
+  renderSessions();
+  return true;
+}
+
+function stopRequest() {                             // invalida o pedido em andamento: nada dele aparece depois daqui
+  convId++;
+  if (controller) { controller.abort(); setTimeout(loadSessions, 3000); }   // a lista deixa de mostrar a sessão ocupada
+  controller = null;
+  setBusy(false);
+}
+
+function showNote(text) { const n = $("sessNote"); n.textContent = text || ""; n.hidden = !text; }
+
+async function selectSession(id, { reload = false } = {}) {
+  closeDrawer();
+  if (id === activeSid && !reload) return;
+  if (id !== activeSid) stopRequest();               // trocar de sessão interrompe o pedido; o servidor grava o que estava completo
+  const seq = ++selSeq;
+  activeSid = id;
+  try { localStorage.setItem(SESSKEY, id); } catch {}
+  showNote("");
+  if (!reload) { history = []; activeMeta = sessions.find(s => s.id === id) || null; msgsEl.textContent = ""; $("ctx").textContent = ""; $("ctx").className = "ctx"; }
+  paintHeader(); renderSessions();
+  let j;
+  try { j = await api("GET", `/api/sessions/${enc(id)}`); }
+  catch (e) {
+    if (seq !== selSeq) return;
+    await loadSessions();
+    if (!sessions.some(s => s.id === id)) return openFallback();   // apagada em outra aba
+    addMsg("error", "Erro: não consegui abrir a sessão: " + e.message);
+    return;
+  }
+  if (seq !== selSeq) return;
+  activeMeta = j.meta; history = j.history || []; seenUpdated = j.meta.updated;
+  paintHeader(); redraw();
+  const s = sessions.find(x => x.id === id);
+  if (s) Object.assign(s, j.meta);
+  renderSessions();
+  if (j.meta.busy && !controller) waitIdle(id, seq);
+}
+
+// Sessão ocupada por um pedido que não é desta aba (outra aba, ou o pedido que acabamos de interromper):
+// avisa e recarrega o histórico quando ela ficar livre.
+async function waitIdle(id, seq) {
+  showNote("Esta sessão ainda está processando um pedido (talvez em outra aba). A conversa é recarregada quando ele terminar.");
+  for (let i = 0; i < 90; i++) {
+    await new Promise(r => setTimeout(r, 1000));
+    if (seq !== selSeq || controller) return;
+    let j;
+    try { j = await api("GET", `/api/sessions/${enc(id)}`); } catch { return; }
+    if (seq !== selSeq || controller) return;
+    if (!j.meta.busy) {
+      showNote("");
+      activeMeta = j.meta; history = j.history || []; seenUpdated = j.meta.updated;
+      paintHeader(); redraw(); loadSessions();
+      return;
+    }
+  }
+  if (seq === selSeq) showNote("A sessão continua ocupada. Ela é recarregada quando você voltar a esta janela.");
+}
+
+async function createSession(body) {
+  const m = await api("POST", "/api/sessions", body);
+  await loadSessions();
+  await selectSession(m.id);
+  return m;
+}
+async function openFallback() {                      // a mais recente que sobrou; se não sobrou nenhuma, uma nova
+  if (sessions.length) return selectSession(sessions[0].id);
+  try { await createSession({}); }
+  catch (e) { activeSid = ""; activeMeta = null; paintHeader(); history = []; redraw(); addMsg("error", "Erro: não consegui criar uma sessão: " + e.message); }
+}
+
+async function renameSession(s) {
+  const t = prompt("Novo título da sessão (vazio = o começo da próxima mensagem):", s.title || "");
+  if (t === null) return;
+  try { await api("PUT", `/api/sessions/${enc(s.id)}`, { title: t }); }
+  catch (e) { alert("Não consegui renomear: " + e.message); return; }
+  await loadSessions();
+}
+
+async function deleteSession(s) {
+  if (!confirm(`Excluir a sessão "${titleOf(s)}"?\n\nO histórico da conversa é apagado. A pasta NÃO é apagada: os arquivos continuam em\n${s.folder}`)) return;
+  try { await api("DELETE", `/api/sessions/${enc(s.id)}`); }
+  catch (e) {
+    alert(e.status === 409
+      ? "Não dá para excluir agora: a sessão está processando um pedido. Pare o pedido ou espere terminar."
+      : "Não consegui excluir: " + e.message);
+    return;
+  }
+  await loadSessions();
+  if (s.id === activeSid) { stopRequest(); activeSid = ""; await openFallback(); }
+}
+
+// ---- diálogo "Nova sessão"
+function syncFolderMode() {
+  const pick = $("sessFolderPick").checked;
+  $("sessFolderIn").disabled = !pick;
+  if (pick) $("sessFolderIn").focus();
+}
+$("sessFolderNew").addEventListener("change", syncFolderMode);
+$("sessFolderPick").addEventListener("change", syncFolderMode);
+$("newSess").addEventListener("click", async () => {
+  await loadSessions();
+  $("sessTitleIn").value = ""; $("sessFolderIn").value = ""; $("sessMsg").textContent = "";
+  $("sessFolderNew").checked = true; syncFolderMode();
+  $("sessRoot").textContent = (workspaceRoot || "workspace") + "/";
+  const dl = $("folderList");
+  dl.textContent = "";
+  [...new Set(sessions.map(s => s.folder).filter(Boolean))].forEach(f => dl.append(new Option(f)));
+  closeDrawer();
+  $("sessDlg").showModal();
+  $("sessTitleIn").focus();
+});
+$("sessCancel").addEventListener("click", () => $("sessDlg").close());
+$("sessCreate").addEventListener("click", async () => {
+  const body = { title: $("sessTitleIn").value.trim() };
+  if ($("sessFolderPick").checked) {
+    body.folder = $("sessFolderIn").value.trim();
+    if (!body.folder) { $("sessMsg").textContent = "Informe a pasta, ou escolha “Pasta nova”."; return; }
+  }
+  const btn = $("sessCreate");
+  btn.disabled = true; $("sessMsg").textContent = "";
+  try { await createSession(body); $("sessDlg").close(); input.focus(); }
+  catch (e) { $("sessMsg").textContent = e.message; }
+  btn.disabled = false;
+});
+["sessTitleIn", "sessFolderIn"].forEach(id => $(id).addEventListener("keydown", e => {
+  if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); $("sessCreate").click(); }
+}));
+
+// ---- gaveta (telas estreitas)
+function closeDrawer() { document.body.classList.remove("drawer-open"); }
+$("menuBtn").addEventListener("click", () => document.body.classList.toggle("drawer-open"));
+$("scrim").addEventListener("click", closeDrawer);
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(); });
+
+// Voltou para a janela: outra aba pode ter criado, apagado ou usado sessões.
+window.addEventListener("focus", async () => {
+  if (!(await loadSessions()) || !activeSid) return;
+  const cur = sessions.find(s => s.id === activeSid);
+  if (!cur) { if (!controller) openFallback(); return; }
+  if (!controller && cur.updated !== seenUpdated) selectSession(activeSid, { reload: true });
 });
 
-// Duas abas: se a outra apagou ou mudou a conversa, esta recarrega (senão ela devolveria a conversa antiga ao salvar).
-window.addEventListener("storage", e => { if (e.key === KEY && !controller) { history = load(); redraw(); } });
+function oldHistory() {                              // conversa guardada no navegador antes das sessões
+  try {
+    const h = JSON.parse(localStorage.getItem(OLD_HISTORY_KEY));
+    return Array.isArray(h) ? h.filter(m => m && ["user", "assistant", "tool"].includes(m.role)).map(m => ({ ...m, content: typeof m.content === "string" ? m.content : "" })) : [];
+  } catch { return []; }
+}
 
-fetch("/api/config").then(r => r.json()).then(c => { model = c.model; applyActive(); $("profDir").textContent = c.profiles_dir || ""; }).catch(() => {});
-redraw();
+(async function initSessions() {
+  try {
+    const c = await api("GET", "/api/config");
+    model = c.model; workspaceRoot = c.workspace_root || ""; applyActive(); $("profDir").textContent = c.profiles_dir || "";
+  } catch {}
+  let importError = "";
+  if (await loadSessions()) {
+    const old = oldHistory();
+    if (!sessions.length && old.length) {
+      // migração única: a conversa do localStorage vira a sessão "Conversa importada"
+      try {
+        const m = await api("POST", "/api/sessions", { title: "Conversa importada", history: old });
+        try { localStorage.removeItem(OLD_HISTORY_KEY); } catch {}
+        await loadSessions();
+        await selectSession(m.id);
+        return;
+      } catch (e) { importError = e.message; }
+    }
+    const saved = lsGet(SESSKEY);
+    if (sessions.some(s => s.id === saved)) await selectSession(saved);
+    else await openFallback();
+    if (importError) addMsg("error", "Erro: não consegui importar a conversa antiga do navegador: " + importError);
+  } else redraw();
+})().finally(() => markSessionsReady());
 </script>
 </body>
 </html>

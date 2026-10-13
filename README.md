@@ -13,9 +13,9 @@ Sem dependências além do Python 3.8+.
 
 ## Como funciona
 
-- `server.py` serve a UI e expõe `/api/chat` (stream de eventos SSE) e `/api/approve`.
+- `server.py` serve a UI e expõe as sessões (`/api/sessions`, com o chat em stream de eventos SSE), o `/api/chat` sem estado e o `/api/approve`.
 - `agent.py` tem o loop: chama o modelo → executa as tools pedidas → devolve os resultados → repete até o modelo responder sem tools (máx. 25 passos, uma tool por passo).
-- O histórico (incluindo chamadas e resultados de tools) fica no `localStorage` do navegador e é reenviado a cada mensagem. O raciocínio (`<think>`) não entra no contexto. O servidor já guarda conversas como **sessões** (veja [Sessões (API)](#sessões-api)); a interface passa a usá-las na etapa E3.
+- Cada conversa é uma **sessão** ligada a uma pasta de trabalho, e o histórico (incluindo chamadas e resultados de tools) fica **no servidor**, em `sessions/` (veja [Sessões na interface](#sessões-na-interface) e [Sessões (API)](#sessões-api)). O navegador manda só a mensagem nova. O raciocínio (`<think>`) não entra no contexto.
 
 ## Modelos com o Heretic já aplicado
 
@@ -114,7 +114,7 @@ Para verificar: o botão **🧅 Tor** no cabeçalho mostra o estado (ligado, des
 Como funciona:
 - **Cliente SOCKS5 na stdlib**, dentro do `web.py`: cada conexão (HTTP ou HTTPS) abre um túnel no Tor pedindo o **nome** do site (endereço do tipo domínio), e quem resolve é o Tor. Nenhum DNS local acontece no modo Tor. O HTTPS é feito por cima do túnel, com verificação de certificado e de nome. Os redirecionamentos continuam conferidos. Os timeouts sobem para 45 s.
 - **Falha fechada:** com o Tor ligado e inacessível, busca, leitura de páginas, imagens e o proxy de imagens falham com "O Tor não está acessível em 127.0.0.1:9050: nada foi buscado…". Nunca há uma conexão direta de reserva. O mesmo vale para "Comandos via Tor": sem o `torsocks` instalado, o comando não roda.
-- **Isolamento de circuito:** o Tor separa circuitos por usuário e senha SOCKS. Cada sessão usa uma credencial própria (derivada do id da sessão e de um segredo que muda a cada execução do servidor), então as buscas de sessões diferentes saem por circuitos diferentes e não dá para ligá-las pela saída. O `/api/chat` sem estado (a interface atual) tem a sua, o proxy de imagens outra, e a verificação outra. Os comandos sob torsocks usam a credencial da sessão.
+- **Isolamento de circuito:** o Tor separa circuitos por usuário e senha SOCKS. Cada sessão usa uma credencial própria (derivada do id da sessão e de um segredo que muda a cada execução do servidor), então as buscas de sessões diferentes saem por circuitos diferentes e não dá para ligá-las pela saída. O `/api/chat` sem estado (que a interface não usa mais) tem a sua, o proxy de imagens outra, e a verificação outra. Os comandos sob torsocks usam a credencial da sessão.
 - **Limites:** é mais lento; alguns sites bloqueiam saídas do Tor ou pedem captcha (o Bing Imagens provavelmente mais que os outros; o DuckDuckGo às vezes); sites `.onion` não são acessados. Uma `SEARXNG_URL` local (`localhost`, rede interna) é recusada com o Tor ligado, porque ela buscaria nos sites direto: use uma instância pública (acessada pelo Tor) ou desligue o modo Tor.
 
 API (todas com a trava de origem):
@@ -124,14 +124,14 @@ API (todas com a trava de origem):
 
 ## Contexto: o que o modelo vê a cada mensagem
 
-O navegador guarda o histórico completo e o reenvia a cada mensagem, mas **o que chega ao modelo é uma cópia trabalhada** (`context.py`), porque uma lista plana com todos os turnos, comandos e saídas faz um modelo de 8B tratar tudo como pendente, perder o fio do que já executou e, com a janela de 8k cheia, ser cortado pelo Ollama sem aviso:
+O servidor guarda o histórico completo da sessão e o usa a cada mensagem, mas **o que chega ao modelo é uma cópia trabalhada** (`context.py`), porque uma lista plana com todos os turnos, comandos e saídas faz um modelo de 8B tratar tudo como pendente, perder o fio do que já executou e, com a janela de 8k cheia, ser cortado pelo Ollama sem aviso:
 
 - **Pedido atual marcado:** a última mensagem do usuário recebe o cabeçalho "Pedido atual do usuário (responda a ESTE; as mensagens acima são de pedidos já tratados e servem só de contexto)". O prompt fixo explica essa convenção.
 - **Turnos antigos compactados:** cada pedido já tratado vira pergunta + resposta final, sem as saídas completas das tools, com uma linha de resumo: `[Ações executadas nesta resposta: write_file a.cpp ✓ · run_command g++ a.cpp ✗ (exit 1: fatal error: ...)]`. Se o modelo precisar do conteúdo, roda a tool de novo.
 - **Estado do pedido atual:** a partir do segundo passo, o fim do prompt de sistema ganha uma seção gerada pelo sistema com o pedido e a lista numerada do que já foi executado neste pedido (ok ou FALHOU, com a primeira linha de erro), avisando para não repetir uma ação que falhou do mesmo jeito (e destacando as que falharam mais de uma vez). No pedido atual o modelo continua vendo as saídas completas.
 - **Janela sob controle:** antes de cada chamada o harness estima os tokens e, se passar de `NUM_CTX` menos uma reserva para a resposta, ele mesmo encurta saídas antigas do pedido atual, depois descarta os turnos mais antigos (com uma nota) e só por último encurta o que sobrou. O prompt de sistema e o pedido atual nunca saem.
-- **Indicador:** embaixo da caixa de texto aparece `contexto ≈ 5.1k / 8.2k tokens` (estimativa, 3 caracteres por token). Fica âmbar perto do limite e vermelho quando o histórico antigo foi compactado: nesse ponto o modelo pode esquecer o começo da conversa, e **Nova conversa** ajuda.
-- URLs de imagens achadas em turnos antigos continuam valendo, mesmo com os resultados compactados. O histórico guardado no navegador e as mensagens exibidas não mudam.
+- **Indicador:** embaixo da caixa de texto aparece `contexto ≈ 5.1k / 8.2k tokens` (estimativa, 3 caracteres por token). Fica âmbar perto do limite e vermelho quando o histórico antigo foi compactado: nesse ponto o modelo pode esquecer o começo da conversa, e uma **+ Nova sessão** (pode ser na mesma pasta) ajuda.
+- URLs de imagens achadas em turnos antigos continuam valendo, mesmo com os resultados compactados. O histórico guardado e as mensagens exibidas não mudam.
 
 ### Quem executou a ação (autoria dos resultados)
 
@@ -140,11 +140,11 @@ O template de chat do Qwen3 entrega o resultado de cada tool (`role: "tool"`) co
 - **Regra no prompt padrão:** os resultados são de ações do próprio modelo; se algo falhou, o erro é do comando que ele escreveu, então deve corrigir e rodar de novo; nunca dizer que o usuário errou nem devolver comandos para ele rodar.
 - **Empurrão automático:** se o modelo encerra o pedido logo depois de uma ação que falhou (a **última** ação deste pedido; uma falha já corrigida não conta, para não atrapalhar uma resposta que só ensina a usar o resultado) e a resposta devolve trabalho ao usuário (bloco de shell `bash`/`sh`/`shell`/`zsh`/`console`, bloco sem linguagem com linhas de comando como `sudo`, `$ `, `g++`, `make`, `python`, `pip`, `npm`, `cd`, ou frases como "rode o comando", "você pode rodar", "tente rodar", "digite no terminal"), o harness dá **mais uma volta** (no máximo 1 por pedido) com um lembrete: "Lembrete do sistema: você parou e devolveu um comando para o usuário rodar...". Segue o padrão do `check_images`: uma chamada sintética `system_note` com o lembrete como resultado, oculta na interface (como as pesquisas) e fora dos resumos de ações e do "Estado do pedido atual".
 
-### O que "Nova conversa" apaga (e o que não apaga)
+### O que "+ Nova sessão" faz (e o que mudou do antigo "Nova conversa")
 
-Apaga o histórico guardado no navegador, o indicador de contexto e **invalida na hora qualquer pedido em andamento**: o que um pedido interrompido ainda estiver processando não entra na conversa nova (antes, clicar em "Nova conversa" enquanto o agente trabalhava fazia as mensagens do pedido antigo caírem no histórico novo, sem aparecer na tela). Com duas abas abertas, apagar numa recarrega a outra.
+O botão **Nova conversa** saiu. No lugar dele, **+ Nova sessão** (na barra lateral) começa uma conversa **nova** sem apagar nada: a sessão anterior continua na lista, com o histórico guardado no servidor, e dá para voltar a ela. Para apagar uma conversa, exclua a sessão (🗑).
 
-Não é apagado, de propósito: a **pasta de trabalho** (`workspace/`: arquivos que o agente criou continuam lá, e ele pode listá-los e mencioná-los), os **perfis** (personalidade, foto, modelo) e o **prompt de sistema** global. O `/api/chat` que a interface usa hoje não guarda conversa nenhuma no servidor (as sessões da API acima ainda não são usadas pela interface), e o Ollama é chamado sem estado a cada mensagem (o cache de contexto dele só acelera, não carrega conteúdo de uma conversa para outra).
+Uma sessão nova não leva nada da anterior para o modelo: o contexto é só o histórico dela. Continuam valendo, de propósito: os arquivos da **pasta** (se você escolher uma pasta que outra sessão usa, o agente vê os mesmos arquivos), os **perfis** (personalidade, foto, modelo) e o **prompt de sistema** global. O Ollama é chamado sem estado a cada mensagem (o cache de contexto dele só acelera, não carrega conteúdo de uma conversa para outra).
 
 ## Raciocínio
 
@@ -212,11 +212,26 @@ Marcando **Modo bypass** na UI, cada `run_command` passa antes por uma segunda c
 
 Por padrão usa o mesmo modelo (sem custo extra de VRAM); `VALIDATOR_MODEL` permite usar outro. O validador é uma heurística, **não uma barreira de segurança**: um 8B pode errar, e o texto do comando pode tentar enganá-lo (prompt injection). Combine com o Docker antes de confiar nele sem supervisão. O veredito só aparece ao vivo; ao recarregar a página ele não é restaurado.
 
+## Sessões na interface
+
+Como no Claude Code, a interface trabalha com **sessões**: cada uma é uma conversa ligada a uma **pasta de trabalho**, com o histórico guardado no servidor (`sessions/<id>/history.json`). O navegador não guarda nem reenvia o histórico: ele manda só a mensagem nova para `POST /api/sessions/<id>/chat` e mantém uma cópia local apenas para desenhar a conversa.
+
+- **Barra lateral** (à esquerda; em telas estreitas vira uma gaveta, aberta pelo botão ☰ e fechada clicando no fundo escurecido): o botão **+ Nova sessão** e a lista das sessões, da usada mais recentemente para a mais antiga, com o título (ou "Sem título"), a pasta abreviada (os dois últimos componentes; o caminho completo aparece ao passar o mouse), quando foi usada ("agora", "há 5 min", "há 2 h", "ontem", data) e um ponto pulsando quando a sessão está processando um pedido. A ativa fica destacada.
+- **✎ Renomear** e **🗑 Excluir**. Excluir pede confirmação e apaga só o histórico: **a pasta não é apagada** (a confirmação mostra o caminho). Uma sessão processando um pedido não pode ser excluída. Excluir a sessão aberta abre a mais recente que sobrou (ou cria uma nova, se não sobrar nenhuma).
+- **Nova sessão**: título opcional (sem título, ela ganha o começo da primeira mensagem) e a pasta: **pasta nova** em `WORKSPACE/` (padrão; o nome vem do título) ou **uma pasta sua**, com sugestões das pastas já usadas. A pasta precisa ser um caminho absoluto ou começar com `~`, e não pode ser `/` nem a sua pasta pessoal inteira; se não existir, é criada. Os erros aparecem no próprio diálogo.
+- **Cabeçalho**: o título e a pasta da sessão aberta.
+- **Sessão aberta**: fica guardada no navegador (`localStorage`, chave `harness-session`) e é reaberta ao recarregar a página. Se ela não existir mais, abre a mais recente; se não houver nenhuma sessão, uma é criada sozinha (pasta nova) para você poder digitar direto.
+- **Trocar de sessão durante um pedido** interrompe o pedido: nada dele aparece na outra sessão. O servidor percebe a desconexão em segundos (inclusive se um comando estiver esperando aprovação, que é negada), grava o que já estava completo e libera a sessão. Ao voltar para uma sessão que ainda está terminando, um aviso aparece e a conversa é recarregada quando ela ficar livre.
+- **Uma sessão, um pedido por vez:** se a mesma sessão estiver aberta em outra aba e processando um pedido, enviar nesta mostra "Esta sessão já está processando um pedido (talvez em outra aba)" e devolve o texto para a caixa. Logo depois de um **Parar**, a interface espera alguns segundos pelo servidor antes de reenviar.
+- **Outras abas:** ao voltar para a janela, a lista é atualizada e, se a sessão aberta mudou em outra aba, a conversa é recarregada.
+- **Migração:** quem usava a versão anterior tinha a conversa no `localStorage` (`harness-agent-history`). Se ela existir e o servidor ainda não tiver nenhuma sessão, a interface cria a sessão **"Conversa importada"** com essa conversa (pasta nova), abre e apaga a chave do navegador.
+- O `POST /api/chat` sem estado continua no servidor (os testes usam), mas a interface não o usa mais.
+
 ## Sessões (API)
 
 As ferramentas de arquivo nunca alcançam os dados privados do harness (`sessions/`, `profiles/`, `system_prompt.md`), mesmo que a pasta da sessão os contenha, por exemplo ao abrir a própria pasta do harness como sessão. Se a conexão do navegador cair enquanto um comando espera aprovação (Parar, troca de sessão, aba fechada), o servidor nega a aprovação em segundos e libera a sessão.
 
-Como no Claude Code, cada **sessão** é uma conversa ligada a uma **pasta de trabalho**, e o histórico vive no servidor. Por enquanto só a API existe: **a interface continua usando o `POST /api/chat` sem estado (histórico no navegador) e passa a usar as sessões na etapa E3.** O `/api/chat` continua existindo depois disso, por compatibilidade.
+Como no Claude Code, cada **sessão** é uma conversa ligada a uma **pasta de trabalho**, e o histórico vive no servidor. A interface usa esta API (veja [Sessões na interface](#sessões-na-interface)); o `POST /api/chat` sem estado continua existindo, por compatibilidade.
 
 **Modelo de dados.** Cada sessão é uma pasta em `sessions/` (mude com `SESSIONS_DIR`; fica fora do git):
 
@@ -269,5 +284,7 @@ node --test tests/markdown.test.mjs      # renderizador de Markdown
 ```
 
 Os testes e2e (`tests/e2e/`) sobem o servidor com um Ollama falso programável (`tests/e2e/fixture.py`) e dirigem a interface num Chromium real. Entram no `unittest discover` acima, mas precisam de `pip install playwright` e de um Chromium (`playwright install chromium`, ou um já instalado: o fixture usa `/opt/pw-browsers/chromium` quando existir). Sem o pacote `playwright`, são pulados.
+
+As sessões na interface (`tests/e2e/test_sessions_ui.py`) são testadas de ponta a ponta: criar (pasta nova, pasta informada e erro de pasta inválida), mensagens indo para o `history.json` certo, renomear, excluir mantendo a pasta, troca de sessão no meio de um pedido lento, recarregar a página, migração do `localStorage` antigo, criação automática, 409 com duas abas e a gaveta em tela estreita.
 
 O modo Tor é testado sem Tor de verdade (`tests/test_tor.py` e `tests/e2e/test_tor_ui.py`): um servidor SOCKS5 falso local registra o handshake e encaminha tudo para um site de teste, e os testes falham se houver DNS local para o site ou qualquer conexão fora do SOCKS. O fixture dos e2e começa com o Tor desligado (`settings.json` temporário).
