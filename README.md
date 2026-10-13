@@ -17,6 +17,16 @@ Sem dependências além do Python 3.8+.
 - `agent.py` tem o loop: chama o modelo → executa as tools pedidas → devolve os resultados → repete até o modelo responder sem tools (máx. 25 passos, uma tool por passo).
 - O histórico (incluindo chamadas e resultados de tools) fica no `localStorage` do navegador e é reenviado a cada mensagem. O raciocínio (`<think>`) não entra no contexto.
 
+## Modelos com o Heretic já aplicado
+
+Há modelos da comunidade que já passaram pelo Heretic (você não precisa rodar a ablação). Para a RTX 4060 Ti de 8 GB, o mais direto é uma versão do mesmo Qwen3 8B:
+
+```bash
+ollama pull hf.co/CCSSNE/DreamFast-qwen3-8b-heretic:Q4_K_M
+```
+
+Pelo cartão do modelo: base Qwen/Qwen3-8B, Heretic v1.2.0, **13/100 recusas** (o original recusa 100/100) e divergência KL de 0,0838 (quanto menor, mais perto do original), licença Apache 2.0. O Q4_K_M tem 5,0 GB, praticamente o tamanho do `qwen3:8b` (5,2 GB), então roda do mesmo jeito na sua placa com `NUM_CTX=8192`. O cartão do repositório principal (`DreamFast/qwen3-8b-heretic`) mostra o mesmo comando com `hf.co/DreamFast/qwen3-8b-heretic:Q4_K_M`; se um deles disser que não há GGUF, tente o outro. Depois é só colocar o nome no campo **Modelo do Ollama** de um perfil. Eu não consegui rodar o `ollama pull` aqui, então confira se o download termina; modelos da comunidade não passam por nenhuma revisão minha.
+
 ## Prompt de sistema e perfis
 
 O prompt de sistema é **responsabilidade do projeto** e não é editável pela UI: ele traz as regras de trabalho do agente (executar em vez de explicar, uma tool por vez, fluxo de compilação, sudo, imagens), o ambiente detectado da sua máquina e a pasta de trabalho (`DEFAULT_SYSTEM_PROMPT` em `agent.py`).
@@ -26,6 +36,7 @@ O que você controla é o **perfil** do modelo. Cada perfil é uma pasta em `pro
 ```
 profiles/Luna/avatar.png        foto: só aparece na interface, nunca vai para o modelo
 profiles/Luna/personality.md    personalidade: o único texto do perfil que o modelo recebe
+profiles/Luna/model.txt         (opcional) modelo do Ollama que este perfil usa; sem o arquivo vale o padrão (`MODEL`)
 ```
 
 (`avatar_original.*` é só a foto original reduzida, para reabrir o editor de recorte.)
@@ -33,6 +44,7 @@ profiles/Luna/personality.md    personalidade: o único texto do perfil que o mo
 - Escreva em `personality.md` como o modelo deve tratar você, trejeitos e preferências. Ele é anexado **depois** do prompt fixo, numa seção que diz que ela define só o tom e o estilo e que as regras de trabalho prevalecem. Ou seja, uma personalidade não consegue desligar a confirmação de comandos nem as outras regras.
 - O seletor no topo escolhe o perfil ativo (ou "Sem perfil": só o prompt fixo). **Perfis…** abre o gerenciador: criar, editar (foto com editor de recorte: arrastar, zoom, girar; e a personalidade), usar e excluir. O nome do perfil é o nome da pasta e não muda depois.
 - O servidor lê `personality.md` a cada mensagem: dá para editar o arquivo no seu editor de texto e vale na hora, sem reiniciar. Trocar de perfil no meio da conversa vale para as próximas respostas; o histórico anterior continua como estava.
+- **Modelo por perfil:** no editor do perfil há o campo **Modelo do Ollama**, com a lista dos modelos instalados (via `/api/models`, que consulta o `/api/tags` do Ollama). Vazio usa o padrão. Se o nome digitado não estiver instalado, a UI mostra o comando exato (`ollama pull <nome>`). O modelo do perfil ativo aparece no cabeçalho e vale para o chat; o revisor de português e o validador do modo bypass usam o **mesmo** modelo do chat (senão o Ollama trocaria de modelo a cada chamada e, com 8 GB de VRAM, não cabem dois), a menos que você defina `VALIDATOR_MODEL` de propósito. Nomes aceitos: letras, números e `. : / @ + - _` (ex.: `qwen3:8b`, `hf.co/usuario/repo:Q4_K_M`). Dá para editar o `model.txt` à mão.
 - A foto vira uma bolinha de 48px ao lado de cada mensagem da IA (sem foto, a inicial do perfil). O usuário ainda não tem foto.
 - `profiles/` fica fora do git (`.gitignore`), pois tem dados pessoais. Mude a pasta com `PROFILES_DIR`.
 - Quem tinha a foto antiga guardada no navegador: ela é migrada sozinha para um perfil chamado "Assistente".

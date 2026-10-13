@@ -6,7 +6,7 @@ import tempfile
 import threading
 import unittest
 from unittest import mock
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import profiles
@@ -16,6 +16,23 @@ import server
 def png_data_url(w=8, h=8):
     raw = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", w, h) + b"\x08\x02\x00\x00\x00" + b"\x00" * 8
     return "data:image/png;base64," + base64.b64encode(raw).decode()
+
+
+class FakeOllama(BaseHTTPRequestHandler):
+    seen = []    # (modelo, foi_chamada_estruturada_do_revisor)
+
+    def do_GET(self):
+        body = json.dumps({"models": [{"name": "qwen3:8b"}, {"name": "hf.co/x/y:Q4_K_M"}]}).encode()
+        self.send_response(200); self.end_headers(); self.wfile.write(body)
+
+    def do_POST(self):
+        d = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        FakeOllama.seen.append((d["model"], "format" in d))
+        content = '{"edits": []}' if "format" in d else "Uma resposta longa o bastante para passar pelo revisor de português."
+        self.send_response(200); self.end_headers(); self.wfile.write((json.dumps({"message": {"content": content}}) + "\n").encode())
+
+    def log_message(self, *a):
+        pass
 
 
 class ProfilesTests(unittest.TestCase):
@@ -61,6 +78,23 @@ class ProfilesTests(unittest.TestCase):
                 self.p.save("Luna", avatar=bad)
         self.assertIsNone(self.p.get("Luna"))                                         # nada foi criado pela falha
 
+    def test_model_file_is_validated_and_hand_editable(self):
+        for ok in ("qwen3:8b", "hf.co/CCSSNE/DreamFast-qwen3-8b-heretic:Q4_K_M", "llama3.2:3b-instruct-q4_K_M", "meu_modelo"):
+            self.p.save("Luna", model=ok)
+            self.assertEqual(self.p.model("Luna"), ok)
+        self.assertEqual((Path(self.tmp.name) / "Luna" / "model.txt").read_text(), "meu_modelo\n")
+        for bad in ("a b", "../x", "x" * 201, "-x", "a;b", 5):
+            with self.assertRaises(profiles.ProfileError, msg=str(bad)):
+                self.p.save("Luna", model=bad)
+        self.assertEqual(self.p.model("Luna"), "meu_modelo")
+        (Path(self.tmp.name) / "Luna" / "model.txt").write_text("  qwen3:4b \n", encoding="utf-8")          # edição à mão
+        self.assertEqual(self.p.model("Luna"), "qwen3:4b")
+        (Path(self.tmp.name) / "Luna" / "model.txt").write_text("lixo com espaços\n", encoding="utf-8")      # conteúdo inválido: ignora
+        self.assertEqual(self.p.model("Luna"), "")
+        self.p.save("Luna", model=None)
+        self.assertFalse((Path(self.tmp.name) / "Luna" / "model.txt").exists())
+        self.assertEqual(self.p.model("../x"), "")
+
     def test_new_profile_gets_an_empty_personality_file_and_delete_works(self):
         self.p.save("Zé")
         self.assertEqual(self.p.get("Zé")["personality"], "")
@@ -100,6 +134,10 @@ class ServerTests(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.old = server.PROFILES
         server.PROFILES = profiles.Profiles(cls.tmp.name)
+        cls.fake = ThreadingHTTPServer(("127.0.0.1", 0), FakeOllama)
+        threading.Thread(target=cls.fake.serve_forever, daemon=True).start()
+        cls.old_url = server.OLLAMA_URL
+        server.OLLAMA_URL = f"http://127.0.0.1:{cls.fake.server_address[1]}"
         cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
         cls.port = cls.httpd.server_address[1]
         threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
@@ -107,6 +145,8 @@ class ServerTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.httpd.shutdown()
+        cls.fake.shutdown()
+        server.OLLAMA_URL = cls.old_url
         server.PROFILES = cls.old
         cls.tmp.cleanup()
 
@@ -136,6 +176,55 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.req("GET", "/api/profiles/Nao")[0], 404)
         self.assertEqual(self.req("DELETE", "/api/profiles/Luna")[0], 200)
         self.assertEqual(self.req("GET", "/api/profiles/Luna/avatar")[0], 404)
+
+    def test_installed_models_endpoint(self):
+        status, _, body = self.req("GET", "/api/models")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"models": ["hf.co/x/y:Q4_K_M", "qwen3:8b"], "default": server.MODEL})
+        old = server.OLLAMA_URL
+        server.OLLAMA_URL = "http://127.0.0.1:1"                      # Ollama desligado
+        try:
+            data = json.loads(self.req("GET", "/api/models")[2])
+        finally:
+            server.OLLAMA_URL = old
+        self.assertEqual(data["models"], [])
+        self.assertIn("não consegui listar", data["error"])
+
+    def test_profile_model_roundtrip_and_validation(self):
+        heretic = "hf.co/DreamFast/qwen3-8b-heretic:Q4_K_M"
+        self.assertEqual(self.req("PUT", "/api/profiles/Heretica", {"personality": "x", "model": heretic})[0], 200)
+        self.assertEqual(json.loads(self.req("GET", "/api/profiles/Heretica")[2])["model"], heretic)
+        self.assertEqual([p["model"] for p in json.loads(self.req("GET", "/api/profiles")[2])["profiles"] if p["id"] == "Heretica"], [heretic])
+        for bad in ("modelo ruim!", "../x", "x" * 201, "-x", 5, ["a"]):
+            self.assertEqual(self.req("PUT", "/api/profiles/Heretica", {"model": bad})[0], 400, str(bad))
+        self.assertEqual(json.loads(self.req("GET", "/api/profiles/Heretica")[2])["model"], heretic)    # a falha não mudou nada
+        self.assertEqual(self.req("PUT", "/api/profiles/Heretica", {"personality": "y"})[0], 200)       # sem o campo: mantém
+        self.assertEqual(json.loads(self.req("GET", "/api/profiles/Heretica")[2])["model"], heretic)
+        self.assertEqual(self.req("PUT", "/api/profiles/Heretica", {"model": ""})[0], 200)               # vazio: volta ao padrão
+        self.assertEqual(json.loads(self.req("GET", "/api/profiles/Heretica")[2])["model"], "")
+        self.req("DELETE", "/api/profiles/Heretica")
+
+    def chat_models(self, profile=None, review=True):
+        FakeOllama.seen.clear()
+        body = {"model": "qwen3:8b", "messages": [{"role": "user", "content": "me conte uma coisa"}], "review": review}
+        if profile:
+            body["profile"] = profile
+        self.req("POST", "/api/chat", body)
+        return list(FakeOllama.seen)
+
+    def test_chat_uses_the_profile_model_and_the_review_follows_it(self):
+        self.req("PUT", "/api/profiles/Luna", {"personality": "x", "model": "heretic:q4"})
+        self.assertEqual(self.chat_models("Luna"), [("heretic:q4", False), ("heretic:q4", True)])         # chat e revisor: o mesmo modelo
+        self.assertEqual(self.chat_models(None), [("qwen3:8b", False), ("qwen3:8b", True)])                 # sem perfil: o padrão
+        self.req("PUT", "/api/profiles/Sem", {"personality": "x"})
+        self.assertEqual(self.chat_models("Sem", review=False), [("qwen3:8b", False)])                       # perfil sem modelo: o padrão
+        old = server.VALIDATOR_MODEL_ENV
+        server.VALIDATOR_MODEL_ENV = "juiz:1b"                                                               # escolha explícita vence
+        try:
+            self.assertEqual(self.chat_models("Luna"), [("heretic:q4", False), ("juiz:1b", True)])
+        finally:
+            server.VALIDATOR_MODEL_ENV = old
+        self.req("DELETE", "/api/profiles/Luna"); self.req("DELETE", "/api/profiles/Sem")
 
     def test_other_sites_and_dns_rebinding_are_rejected(self):
         host = f"127.0.0.1:{self.port}"

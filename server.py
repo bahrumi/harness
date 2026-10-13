@@ -35,7 +35,8 @@ NUM_CTX = int(os.environ.get("NUM_CTX", "8192"))
 THINK = os.environ.get("THINK", "1") != "0"
 WORKSPACE = Path(os.environ.get("WORKSPACE", Path(__file__).parent / "workspace")).resolve()
 AUTO_APPROVE = os.environ.get("AUTO_APPROVE", "0") == "1"
-VALIDATOR_MODEL = os.environ.get("VALIDATOR_MODEL") or MODEL
+VALIDATOR_MODEL = os.environ.get("VALIDATOR_MODEL") or MODEL     # só vale como padrão; veja side_model()
+VALIDATOR_MODEL_ENV = os.environ.get("VALIDATOR_MODEL", "")
 WEB = os.environ.get("WEB", "1") != "0"
 HOST = os.environ.get("HOST", "127.0.0.1")
 PORT = int(os.environ.get("PORT", "8000"))
@@ -74,9 +75,15 @@ def ollama_stream(model, think=None):
     return stream
 
 
-def validator_chat(messages, schema):
+def side_model(chat_model: str) -> str:
+    """Modelo do revisor e do validador: o do chat (senão o Ollama trocaria de modelo a cada chamada, e com 8 GB de
+    VRAM não cabem dois), a menos que VALIDATOR_MODEL tenha sido definido de propósito."""
+    return VALIDATOR_MODEL_ENV or chat_model
+
+
+def validator_chat(messages, schema, model=None):
     """Chamada isolada ao modelo: sem tools, sem histórico, temperatura 0, saída JSON."""
-    body = {"model": VALIDATOR_MODEL, "messages": messages, "stream": False, "format": schema,
+    body = {"model": model or VALIDATOR_MODEL, "messages": messages, "stream": False, "format": schema,
             "think": False, "options": {"num_ctx": NUM_CTX, "temperature": 0}}
     req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
@@ -145,6 +152,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, (INDEX.parent / "markdown.js").read_bytes(), "application/javascript; charset=utf-8")
         elif self.path.startswith("/api/image?"):
             self._image()
+        elif self.path == "/api/models":
+            self._models()
         elif self.path == "/api/config":
             self._send(200, json.dumps({"model": MODEL, "workspace": str(WORKSPACE), "profiles_dir": str(PROFILES.root)}).encode())
         else:
@@ -161,7 +170,8 @@ class Handler(BaseHTTPRequestHandler):
             PROFILES.save(route[0],
                           personality=data["personality"] if "personality" in data else KEEP,
                           avatar=data["avatar"] if "avatar" in data else KEEP,
-                          original=data["avatar_original"] if "avatar_original" in data else KEEP)
+                          original=data["avatar_original"] if "avatar_original" in data else KEEP,
+                          model=data["model"] if "model" in data else KEEP)
             self._send(200, json.dumps(PROFILES.get(route[0])).encode())
         except (ValueError, TypeError):
             self._send(400, b'{"error":"corpo invalido"}')
@@ -179,6 +189,15 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, b"{}")
         except ProfileError as e:
             self._send(400, json.dumps({"error": str(e)}).encode())
+
+    def _models(self):
+        """Modelos instalados no Ollama (para escolher o modelo de um perfil)."""
+        try:
+            with urllib.request.urlopen(f"{OLLAMA_URL}/api/tags", timeout=10) as resp:
+                names = sorted(m["name"] for m in json.load(resp).get("models", []))
+            self._send(200, json.dumps({"models": names, "default": MODEL}).encode())
+        except (OSError, ValueError, KeyError) as e:
+            self._send(200, json.dumps({"models": [], "default": MODEL, "error": f"não consegui listar os modelos do Ollama: {e}"}).encode())
 
     def _image(self):
         """Proxy de imagens: o navegador nunca fala direto com a internet; vale a mesma proteção do fetch_url."""
@@ -216,6 +235,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
 
+        profile = data.get("profile")
+        model = PROFILES.model(profile) or data.get("model") or MODEL          # o modelo do perfil vence
+        side = side_model(model)
+
         def emit(event):
             self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
             self.wfile.flush()
@@ -226,7 +249,7 @@ class Handler(BaseHTTPRequestHandler):
                 return True, "", None
             verdict, reason = None, ""
             if data.get("bypass") and not sudo:
-                verdict, reason = validate_command(validator_chat, str(args.get("command", "")), str(WORKSPACE))
+                verdict, reason = validate_command(lambda m, sc: validator_chat(m, sc, side), str(args.get("command", "")), str(WORKSPACE))
                 emit({"type": "validation", "verdict": verdict, "reason": reason})
                 if verdict == "safe":
                     return True, "", None
@@ -246,9 +269,9 @@ class Handler(BaseHTTPRequestHandler):
 
         WORKSPACE.mkdir(parents=True, exist_ok=True)
         try:
-            run_turn(data["messages"], ollama_stream(data.get("model") or MODEL, data.get("think")), emit, approve, WORKSPACE,
+            run_turn(data["messages"], ollama_stream(model, data.get("think")), emit, approve, WORKSPACE,
                      tools=available_tools(WEB), personality=PROFILES.personality(data.get("profile")), num_ctx=NUM_CTX,
-                     reviewer=(lambda text: review_text(validator_chat, text)) if data.get("review") else None)
+                     reviewer=(lambda text: review_text(lambda m, sc: validator_chat(m, sc, side), text)) if data.get("review") else None)
         except (BrokenPipeError, ConnectionResetError):
             return  # navegador cancelou
         except Exception as e:

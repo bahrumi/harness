@@ -42,6 +42,9 @@
   .photo-row { display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
   #profPers { height:30vh; min-height:140px; resize:vertical; }
   #profMsg { min-height:1.2em; color:var(--muted); }
+  .field .hint { font-size:12px; margin:4px 0 0; }
+  .field .hint.warn { color:#c98a1b; }
+  .prof-item .name small { display:block; font-weight:400; font-size:12px; color:var(--muted); }
   .path { font:12px ui-monospace, Menlo, Consolas, monospace; word-break:break-all; }
   .chat-row { display:flex; gap:10px; align-items:flex-start; align-self:flex-start; max-width:92%; min-width:0; }
   .chat-row > .msg { align-self:auto; max-width:calc(100% - var(--av) - 10px); min-width:0; }
@@ -173,6 +176,12 @@
       <input id="profName" class="txt" maxlength="40" autocomplete="off" placeholder="Ex.: Luna">
     </div>
     <div class="field">
+      <label for="profModel">Modelo do Ollama (opcional: vazio usa o padrão)</label>
+      <input id="profModel" class="txt" list="modelList" autocomplete="off" maxlength="200" placeholder="padrão">
+      <datalist id="modelList"></datalist>
+      <p class="hint" id="profModelHint"></p>
+    </div>
+    <div class="field">
       <label>Foto (opcional)</label>
       <div class="photo-row">
         <span class="avatar big" id="profAvatar">IA</span>
@@ -224,7 +233,7 @@ let controller = null;
 const enc = encodeURIComponent;
 const PROFKEY = "harness-profile";
 const lsGet = k => { try { return localStorage.getItem(k) || ""; } catch { return ""; } };
-let profiles = [], activeId = lsGet(PROFKEY);
+let profiles = [], activeId = lsGet(PROFKEY), installedModels = [], modelsError = "";
 const profUrl = (id, what, v) => `/api/profiles/${enc(id)}/${what}?v=${v || 0}`;
 const activeProfile = () => profiles.find(p => p.id === activeId);
 const initialOf = name => name ? [...name][0].toUpperCase() : "IA";
@@ -250,6 +259,7 @@ function applyActive() {                             // foto e inicial do perfil
   sel.append(new Option("Sem perfil", ""));
   profiles.forEach(x => sel.append(new Option(x.name, x.id)));
   sel.value = p ? p.id : "";
+  $("model").textContent = (p && p.model) || model;     // modelo em uso: o do perfil, senão o padrão
 }
 function setActive(id) {
   activeId = id;
@@ -323,6 +333,30 @@ const showPane = n => Object.entries(panes).forEach(([k, e]) => { e.hidden = k !
 let draft = null;   // perfil em edição: avatar/original undefined = não mexer, null = remover, string = nova imagem (data URL)
 
 const hasDraftAvatar = () => typeof draft.avatar === "string" || (draft.avatar === undefined && draft.hasAvatar);
+async function loadModels() {                       // modelos instalados no Ollama, para sugerir no campo
+  try {
+    const j = await api("GET", "/api/models");
+    installedModels = j.models || []; modelsError = j.error || "";
+    if (j.default) model = j.default;
+  } catch (e) { installedModels = []; modelsError = e.message; }
+  const dl = $("modelList");
+  dl.textContent = "";
+  installedModels.forEach(n => dl.append(new Option(n)));
+  $("profModel").placeholder = "padrão: " + model;
+  updateModelHint();
+}
+function updateModelHint() {
+  const v = $("profModel").value.trim(), hint = $("profModelHint");
+  let text = "", warn = false;
+  if (!v) text = `Usa o modelo padrão (${model}).`;
+  else if (modelsError) text = modelsError;
+  else if (!installedModels.includes(v)) { text = `Esse modelo não está instalado. No terminal: ollama pull ${v}`; warn = true; }
+  else text = "Instalado no Ollama ✓";
+  hint.textContent = text;
+  hint.classList.toggle("warn", warn);
+}
+$("profModel").addEventListener("input", updateModelHint);
+
 function renderDraftAvatar() {
   let url = null;
   if (typeof draft.avatar === "string") url = draft.avatar;
@@ -335,8 +369,10 @@ function openEdit() {
   $("profTitle").textContent = draft.id === null ? "Novo perfil" : `Editar perfil: ${draft.id}`;
   $("profName").value = draft.name; $("profName").disabled = draft.id !== null;
   $("profPers").value = draft.personality;
+  $("profModel").value = draft.model || "";
   $("profMsg").textContent = "";
   renderDraftAvatar();
+  loadModels();
   showPane("edit");
 }
 function renderList() {
@@ -348,12 +384,13 @@ function renderList() {
     row.className = "prof-item" + (p.id === activeId ? " active" : "");
     av.className = "avatar sm"; av.textContent = initialOf(p.name); paintAvatar(av, p.avatar ? profUrl(p.id, "avatar", p.v) : null);
     name.className = "name"; name.textContent = p.name;
+    if (p.model) { const m = document.createElement("small"); m.textContent = p.model; name.append(m); }
     row.append(av, name);
     const btn = (txt, fn) => { const b = document.createElement("button"); b.type = "button"; b.textContent = txt; b.onclick = fn; row.append(b); };
     if (p.id === activeId) { const t = document.createElement("span"); t.className = "tag"; t.textContent = "em uso"; row.append(t); }
     else btn("Usar", () => { setActive(p.id); renderList(); });
     btn("Editar", async () => {
-      try { const d = await api("GET", `/api/profiles/${enc(p.id)}`); draft = { id: d.id, name: d.name, personality: d.personality, avatar: undefined, original: undefined, hasAvatar: d.avatar, hasOriginal: d.original, v: d.v }; openEdit(); }
+      try { const d = await api("GET", `/api/profiles/${enc(p.id)}`); draft = { id: d.id, name: d.name, personality: d.personality, model: d.model || "", avatar: undefined, original: undefined, hasAvatar: d.avatar, hasOriginal: d.original, v: d.v }; openEdit(); }
       catch (e) { alert(e.message); }
     });
     btn("Excluir", async () => {
@@ -403,7 +440,7 @@ function useCrop() {
 async function saveProfile() {
   const name = draft.id !== null ? draft.id : $("profName").value.trim();
   if (!name) { $("profMsg").textContent = "Dê um nome ao perfil."; return; }
-  const body = { personality: $("profPers").value };
+  const body = { personality: $("profPers").value, model: $("profModel").value.trim() };
   if (draft.avatar !== undefined) body.avatar = draft.avatar;
   if (draft.original !== undefined) body.avatar_original = draft.original;
   try { await api("PUT", `/api/profiles/${enc(name)}`, body); }
@@ -440,7 +477,7 @@ $("avatarPick").addEventListener("click", () => $("avatarFile").click());
 $("avatarFile").addEventListener("change", e => { pickAvatar(e.target.files[0]); e.target.value = ""; });
 $("avatarEdit").addEventListener("click", editAvatar);
 $("avatarRemove").addEventListener("click", () => { draft.avatar = null; draft.original = null; renderDraftAvatar(); });
-$("profNew").addEventListener("click", () => { draft = { id: null, name: "", personality: "", avatar: undefined, original: undefined, hasAvatar: false, hasOriginal: false, v: 0 }; openEdit(); $("profName").focus(); });
+$("profNew").addEventListener("click", () => { draft = { id: null, name: "", personality: "", model: "", avatar: undefined, original: undefined, hasAvatar: false, hasOriginal: false, v: 0 }; openEdit(); $("profName").focus(); });
 $("profCancel").addEventListener("click", () => showPane("list"));
 $("profSave").addEventListener("click", saveProfile);
 $("profClose").addEventListener("click", () => $("profDlg").close());
@@ -804,7 +841,7 @@ async function send(text) {
     const res = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model, messages: history, bypass: bypassEl.checked, review: reviewEl.checked, think: thinkMode() !== "off", profile: activeId }),
+      body: JSON.stringify({ model: (activeProfile() && activeProfile().model) || model, messages: history, bypass: bypassEl.checked, review: reviewEl.checked, think: thinkMode() !== "off", profile: activeId }),
       signal: controller.signal,
     });
     if (!res.ok) throw new Error(res.statusText);
@@ -855,7 +892,7 @@ $("clear").addEventListener("click", () => {
   history = []; save(); redraw(); $("ctx").textContent = ""; input.focus();
 });
 
-fetch("/api/config").then(r => r.json()).then(c => { model = c.model; $("model").textContent = c.model; $("profDir").textContent = c.profiles_dir || ""; }).catch(() => {});
+fetch("/api/config").then(r => r.json()).then(c => { model = c.model; applyActive(); $("profDir").textContent = c.profiles_dir || ""; }).catch(() => {});
 redraw();
 </script>
 </body>
