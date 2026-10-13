@@ -2,4 +2,5 @@
 .env
 __pycache__/
 profiles/
+system_prompt.md
 workspace/

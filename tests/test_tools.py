@@ -351,6 +351,26 @@ class FreshInfoTests(unittest.TestCase):
             self.assertEqual(sent[0][-1]["content"], "quem é o atual presidente do brasil")
 
 
+class CustomTemplateTests(unittest.TestCase):
+    def test_placeholders_are_filled_and_environment_is_kept_when_the_user_drops_it(self):
+        now = __import__("datetime").datetime(2026, 10, 13, 9, 5, tzinfo=__import__("datetime").timezone.utc)
+        out = agent.system_prompt(Path("/w"), template="Regras minhas em {workspace}.", now=now)
+        self.assertTrue(out.startswith("Regras minhas em /w.\n\n## Ambiente (anexado pelo sistema)\nPasta de trabalho: /w\n"))
+        self.assertIn("13 de outubro de 2026", out)
+        self.assertNotIn("EXECUTA tarefas", out)
+        placed = agent.system_prompt(Path("/w"), template="Antes\n{environment}\nDepois", now=now)
+        self.assertNotIn("anexado pelo sistema", placed)
+        self.assertLess(placed.index("Antes"), placed.index("13 de outubro"))
+        self.assertLess(placed.index("13 de outubro"), placed.index("Depois"))
+
+    def test_personality_goes_after_a_custom_template_and_blank_template_means_default(self):
+        out = agent.system_prompt(Path("/w"), "Seja gentil.", template="Prompt global.\n{environment}")
+        self.assertLess(out.index("Prompt global."), out.index("Seja gentil."))
+        self.assertTrue(out.endswith("Seja gentil."))
+        for blank in (None, "", "  \n"):
+            self.assertEqual(agent.system_prompt(Path("/w"), template=blank), agent.system_prompt(Path("/w")))
+
+
 class PersonalityTests(unittest.TestCase):
     def test_personality_is_appended_after_the_fixed_rules(self):
         base = agent.system_prompt(Path("/w"))

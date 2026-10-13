@@ -11,6 +11,7 @@ Sem dependências externas. Configuração por variáveis de ambiente:
   WEB           0 desliga as tools de internet (padrão: 1)
   SEARXNG_URL   usa uma instância SearXNG na busca, em vez do DuckDuckGo
   PROFILES_DIR  pasta dos perfis       (padrão: ./profiles)
+  SYSTEM_PROMPT_FILE  prompt de sistema personalizado (padrão: ./system_prompt.md; sem o arquivo vale o padrão do projeto)
   HOST / PORT   onde servir            (padrão: 127.0.0.1:8000)
 """
 import json
@@ -24,8 +25,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import web
-from agent import available_tools, run_turn, uses_sudo
+from agent import DEFAULT_SYSTEM_PROMPT, available_tools, run_turn, uses_sudo
 from reviewer import review_text
+from systemprompt import SystemPrompt, SystemPromptError
 from profiles import KEEP, Profiles, ProfileError
 from validator import validate_command
 
@@ -42,6 +44,7 @@ HOST = os.environ.get("HOST", "127.0.0.1")
 PORT = int(os.environ.get("PORT", "8000"))
 INDEX = Path(__file__).parent / "static" / "index.html"
 PROFILES = Profiles(os.environ.get("PROFILES_DIR") or Path(__file__).parent / "profiles")
+SYSTEM_PROMPT = SystemPrompt(os.environ.get("SYSTEM_PROMPT_FILE") or Path(__file__).parent / "system_prompt.md")
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 APPROVAL_TIMEOUT = 300
 
@@ -154,6 +157,8 @@ class Handler(BaseHTTPRequestHandler):
             self._image()
         elif self.path == "/api/models":
             self._models()
+        elif self.path == "/api/system-prompt":
+            self._send(200, self._system_prompt_json())
         elif self.path == "/api/config":
             self._send(200, json.dumps({"model": MODEL, "workspace": str(WORKSPACE), "profiles_dir": str(PROFILES.root)}).encode())
         else:
@@ -162,6 +167,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_PUT(self):
         if not self._allowed():
             return
+        if self.path == "/api/system-prompt":
+            try:
+                SYSTEM_PROMPT.save(self._json_body().get("prompt"), DEFAULT_SYSTEM_PROMPT)
+                return self._send(200, self._system_prompt_json())
+            except (ValueError, AttributeError):
+                return self._send(400, b'{"error":"corpo invalido"}')
+            except SystemPromptError as e:
+                return self._send(400, json.dumps({"error": str(e)}).encode())
         route = self._profile_path()
         if not route or not route[0] or route[1]:
             return self._send(404, b'{"error":"not found"}')
@@ -189,6 +202,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, b"{}")
         except ProfileError as e:
             self._send(400, json.dumps({"error": str(e)}).encode())
+
+    def _system_prompt_json(self):
+        custom = SYSTEM_PROMPT.custom()
+        return json.dumps({"prompt": custom if custom is not None else DEFAULT_SYSTEM_PROMPT, "default": DEFAULT_SYSTEM_PROMPT,
+                           "custom": custom is not None, "path": str(SYSTEM_PROMPT.path)}).encode()
 
     def _models(self):
         """Modelos instalados no Ollama (para escolher o modelo de um perfil)."""
@@ -271,6 +289,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             run_turn(data["messages"], ollama_stream(model, data.get("think")), emit, approve, WORKSPACE,
                      tools=available_tools(WEB), personality=PROFILES.personality(data.get("profile")), num_ctx=NUM_CTX,
+                     system_template=SYSTEM_PROMPT.custom(),
                      reviewer=(lambda text: review_text(lambda m, sc: validator_chat(m, sc, side), text)) if data.get("review") else None)
         except (BrokenPipeError, ConnectionResetError):
             return  # navegador cancelou

@@ -403,15 +403,26 @@ O texto abaixo define só o tom, o jeito de tratar o usuário, os trejeitos e as
 """
 
 
-def system_prompt(workspace: Path, personality: str = None, now=None) -> str:
-    """Prompt fixo do sistema (regras, ferramentas, ambiente, data de hoje) + a personalidade do perfil escolhido, se houver."""
-    text = DEFAULT_SYSTEM_PROMPT.replace("{workspace}", str(workspace)).replace("{environment}", environment_info() + "\n" + now_line(now))
+def system_prompt(workspace: Path, personality: str = None, now=None, template: str = None) -> str:
+    """Prompt de sistema global (o padrão, ou `template` se o usuário personalizou) + a personalidade do perfil, se houver.
+
+    {workspace} e {environment} são preenchidos pelo sistema. Se um prompt personalizado não tiver {environment}, o
+    ambiente (pasta, sistema, ferramentas e a data de hoje) é anexado no fim mesmo assim: sem isso o modelo volta a
+    achar que estamos na data do treinamento."""
+    custom = bool(template and template.strip())
+    text = template if custom else DEFAULT_SYSTEM_PROMPT
+    env = environment_info() + "\n" + now_line(now)
+    text = text.replace("{workspace}", str(workspace))
+    if "{environment}" in text:
+        text = text.replace("{environment}", env)
+    elif custom:
+        text += f"\n\n## Ambiente (anexado pelo sistema)\nPasta de trabalho: {workspace}\n{env}"
     if personality and personality.strip():
         text += PERSONALITY_INTRO + personality.strip()
     return text
 
 
-def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 25, tools=None, personality=None, reviewer=None, num_ctx: int = 8192):
+def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 25, tools=None, personality=None, reviewer=None, num_ctx: int = 8192, system_template=None):
     """Roda um turno do agente.
 
     history  mensagens anteriores (user/assistant/tool)
@@ -422,11 +433,12 @@ def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 2
     personality  texto de personalidade do perfil escolhido (opcional); é a única parte do perfil que o modelo recebe
     reviewer     callable(texto) -> (texto_revisado, correções); revisa o português da resposta final (opcional)
     num_ctx      janela de contexto do modelo, em tokens: a conversa é compactada para caber nela
+    system_template  prompt de sistema personalizado pelo usuário (padrão: DEFAULT_SYSTEM_PROMPT)
     """
     tools = TOOLS if tools is None else tools
     offered = {t["function"]["name"] for t in tools}
     fixes_left = 2
-    base_system = system_prompt(workspace, personality)
+    base_system = system_prompt(workspace, personality, template=system_template)
     seen_urls = known_urls(history)                    # URLs de TODO o histórico (a compactação some com os resultados antigos)
     msgs = [{"role": "system", "content": base_system}, *compact_history(history)]
     request_text = ""

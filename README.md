@@ -29,9 +29,14 @@ Pelo cartão do modelo: base Qwen/Qwen3-8B, Heretic v1.2.0, **13/100 recusas** (
 
 ## Prompt de sistema e perfis
 
-O prompt de sistema é **responsabilidade do projeto** e não é editável pela UI: ele traz as regras de trabalho do agente (executar em vez de explicar, uma tool por vez, fluxo de compilação, sudo, imagens), o ambiente detectado da sua máquina e a pasta de trabalho (`DEFAULT_SYSTEM_PROMPT` em `agent.py`).
+São duas camadas **independentes**, e as duas são editáveis:
 
-O que você controla é o **perfil** do modelo. Cada perfil é uma pasta em `profiles/` com dois arquivos independentes:
+1. **Prompt de sistema (global):** o texto base enviado ao modelo antes de tudo, igual para todos os perfis: regras de trabalho do agente, como usar as ferramentas, formato das respostas. O padrão do projeto é o `DEFAULT_SYSTEM_PROMPT` em `agent.py`. O botão **Prompt…** no topo abre o editor (mostra o texto em uso, e **Restaurar padrão** coloca o do projeto no campo). Sua versão fica em `system_prompt.md` (mude com `SYSTEM_PROMPT_FILE`; fora do git). Sem o arquivo vale o padrão; salvar um texto igual ao padrão apaga o arquivo, para você continuar recebendo as melhorias do padrão. O servidor lê o arquivo a cada mensagem, então dá para editá-lo à mão. Use `{workspace}` e `{environment}` onde quiser que o sistema preencha a pasta de trabalho e os dados da máquina (distro, ferramentas e **a data de hoje**); se você tirar o `{environment}`, ele é anexado no fim mesmo assim.
+2. **Perfil (por modelo):** a personalidade, a foto e o modelo, descritos abaixo. A personalidade é anexada **depois** do prompt global.
+
+As proteções (confirmação de comandos, sudo, trava de URLs de imagens, limites de contexto) são feitas pelo código e **não dependem do texto do prompt**: editar ou apagar o prompt não as desliga. O que o prompt controla é o comportamento do modelo (por exemplo, seguir o fluxo compilar-corrigir-executar, pesquisar antes de afirmar algo atual, ou escrever em português). Se você apagar as regras de um deles, o modelo deixa de saber que deve segui-las. Se ele se comportar pior depois de uma edição, **Restaurar padrão**.
+
+Cada perfil é uma pasta em `profiles/` com dois arquivos independentes:
 
 ```
 profiles/Luna/avatar.png        foto: só aparece na interface, nunca vai para o modelo

@@ -11,6 +11,8 @@ from pathlib import Path
 
 import profiles
 import server
+import systemprompt
+from agent import DEFAULT_SYSTEM_PROMPT
 
 
 def png_data_url(w=8, h=8):
@@ -20,6 +22,7 @@ def png_data_url(w=8, h=8):
 
 class FakeOllama(BaseHTTPRequestHandler):
     seen = []    # (modelo, foi_chamada_estruturada_do_revisor)
+    systems = []  # prompt de sistema de cada chamada de chat
 
     def do_GET(self):
         body = json.dumps({"models": [{"name": "qwen3:8b"}, {"name": "hf.co/x/y:Q4_K_M"}]}).encode()
@@ -28,11 +31,32 @@ class FakeOllama(BaseHTTPRequestHandler):
     def do_POST(self):
         d = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         FakeOllama.seen.append((d["model"], "format" in d))
+        if "format" not in d:
+            FakeOllama.systems.append(d["messages"][0]["content"])
         content = '{"edits": []}' if "format" in d else "Uma resposta longa o bastante para passar pelo revisor de português."
         self.send_response(200); self.end_headers(); self.wfile.write((json.dumps({"message": {"content": content}}) + "\n").encode())
 
     def log_message(self, *a):
         pass
+
+
+class SystemPromptFileTests(unittest.TestCase):
+    def test_file_roundtrip_and_hand_editing(self):
+        with tempfile.TemporaryDirectory() as d:
+            sp = systemprompt.SystemPrompt(Path(d) / "sp.md")
+            self.assertIsNone(sp.custom())
+            sp.save("Meu prompt.", "padrão")
+            self.assertEqual(sp.custom(), "Meu prompt.")
+            sp.path.write_text("Editado à mão.", encoding="utf-8")
+            self.assertEqual(sp.custom(), "Editado à mão.")
+            sp.path.write_text("  \n ", encoding="utf-8")                      # arquivo em branco = padrão
+            self.assertIsNone(sp.custom())
+            sp.save("x", "padrão"); sp.save("  padrão  ", "padrão")             # igual ao padrão apaga
+            self.assertFalse(sp.path.exists())
+            sp.save("", "padrão")                                               # apagar de novo não dá erro
+            for bad in (None, 5, "x" * (systemprompt.MAX_CHARS + 1)):
+                with self.assertRaises(systemprompt.SystemPromptError):
+                    sp.save(bad, "padrão")
 
 
 class ProfilesTests(unittest.TestCase):
@@ -136,6 +160,8 @@ class ServerTests(unittest.TestCase):
         server.PROFILES = profiles.Profiles(cls.tmp.name)
         cls.fake = ThreadingHTTPServer(("127.0.0.1", 0), FakeOllama)
         threading.Thread(target=cls.fake.serve_forever, daemon=True).start()
+        cls.old_sp = server.SYSTEM_PROMPT
+        server.SYSTEM_PROMPT = systemprompt.SystemPrompt(Path(cls.tmp.name) / "sp.md")
         cls.old_url = server.OLLAMA_URL
         server.OLLAMA_URL = f"http://127.0.0.1:{cls.fake.server_address[1]}"
         cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
@@ -147,6 +173,7 @@ class ServerTests(unittest.TestCase):
         cls.httpd.shutdown()
         cls.fake.shutdown()
         server.OLLAMA_URL = cls.old_url
+        server.SYSTEM_PROMPT = cls.old_sp
         server.PROFILES = cls.old
         cls.tmp.cleanup()
 
@@ -225,6 +252,47 @@ class ServerTests(unittest.TestCase):
         finally:
             server.VALIDATOR_MODEL_ENV = old
         self.req("DELETE", "/api/profiles/Luna"); self.req("DELETE", "/api/profiles/Sem")
+
+    def test_system_prompt_endpoint(self):
+        get = lambda: json.loads(self.req("GET", "/api/system-prompt")[2])
+        put = lambda body, headers=None: self.req("PUT", "/api/system-prompt", body, headers)
+        first = get()
+        self.assertEqual((first["custom"], first["prompt"], first["default"]), (False, DEFAULT_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT))
+        status, _, body = put({"prompt": "Você é o Bob. Pasta: {workspace}"})
+        self.assertEqual(status, 200)
+        self.assertEqual((json.loads(body)["custom"], get()["prompt"]), (True, "Você é o Bob. Pasta: {workspace}"))
+        self.assertTrue(Path(first["path"]).exists())
+        put({"prompt": DEFAULT_SYSTEM_PROMPT})                                   # igual ao padrão: volta a seguir o padrão
+        self.assertEqual((get()["custom"], Path(first["path"]).exists()), (False, False))
+        put({"prompt": "x"}); put({"prompt": "   "})                             # vazio: também volta ao padrão
+        self.assertEqual(get()["custom"], False)
+        for bad in (5, None, ["a"], "x" * (systemprompt.MAX_CHARS + 1)):
+            self.assertEqual(put({"prompt": bad})[0], 400, str(bad)[:20])
+        self.assertEqual(put({"nada": 1})[0], 400)
+        self.assertEqual(put({"prompt": "x"}, {"Origin": "http://evil.example"})[0], 403)
+        self.assertEqual(get()["custom"], False)
+
+    def test_chat_uses_the_global_prompt_and_appends_the_profile_personality(self):
+        self.req("PUT", "/api/profiles/Luna", {"personality": "Fale como pirata."})
+        put = lambda text: self.req("PUT", "/api/system-prompt", {"prompt": text})
+        ask = lambda profile=None: (self.req("POST", "/api/chat", {"messages": [{"role": "user", "content": "oi"}], **({"profile": profile} if profile else {})}), FakeOllama.systems[-1])[1]
+        put("PROMPT GLOBAL em {workspace}. Sem marcador de ambiente.")
+        system = ask("Luna")
+        self.assertTrue(system.startswith("PROMPT GLOBAL em "))
+        self.assertNotIn("{workspace}", system)
+        self.assertIn("## Ambiente (anexado pelo sistema)", system)               # sem {environment}: a data e o sistema entram mesmo assim
+        self.assertIn("Data e hora atuais:", system)
+        self.assertTrue(system.endswith("Fale como pirata."))                     # personalidade depois do prompt global
+        self.assertLess(system.index("PROMPT GLOBAL"), system.index("Fale como pirata."))
+        self.assertNotIn("EXECUTA tarefas", system)
+        put("Outro prompt.\n{environment}")
+        system = ask()
+        self.assertNotIn("anexado pelo sistema", system)                          # com {environment}: no lugar marcado
+        self.assertIn("Data e hora atuais:", system)
+        self.assertNotIn("Fale como pirata.", system)                             # sem perfil: sem personalidade
+        put("")                                                                   # volta ao padrão
+        self.assertIn("EXECUTA tarefas", ask("Luna"))
+        self.req("DELETE", "/api/profiles/Luna")
 
     def test_other_sites_and_dns_rebinding_are_rejected(self):
         host = f"127.0.0.1:{self.port}"

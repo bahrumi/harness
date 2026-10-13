@@ -139,7 +139,8 @@
   <h1>Harness Agent</h1>
   <span class="model" id="model"></span>
   <select id="profileSel" title="Perfil do modelo: define a foto e a personalidade"></select>
-  <button id="profBtn" title="Criar e editar perfis (foto + personalidade)">Perfis…</button>
+  <button id="profBtn" title="Criar e editar perfis (foto + personalidade + modelo)">Perfis…</button>
+  <button id="sysBtn" title="Editar o prompt de sistema: o texto base enviado ao modelo, igual para todos os perfis">Prompt…</button>
   <label class="bypass" title="Um segundo Qwen, sem o contexto da conversa, valida cada comando. Se ele tiver dúvida, pergunta a você."><input type="checkbox" id="bypass"> Modo bypass</label>
   <select id="thinkMode" title="Raciocínio do modelo: visível (aparece num bloco recolhível), oculto (ele pensa, mas só aparece o aviso 'Pensando…') ou desligado (ele não pensa: responde mais rápido, mas costuma errar mais).">
     <option value="show">Raciocínio: visível</option><option value="hide">Raciocínio: oculto</option><option value="off">Raciocínio: desligado</option>
@@ -156,6 +157,20 @@
   </div>
   <div class="wrap"><div id="ctx" class="ctx" title="Estimativa do que vai para o modelo a cada mensagem. Quando a janela enche, o histórico antigo é compactado e depois descartado, e o modelo passa a esquecer o começo da conversa: nesse caso use Nova conversa."></div></div>
 </form>
+
+<dialog id="sysDlg">
+  <h2>Prompt de sistema (global)</h2>
+  <p>É o texto base que o modelo recebe antes de tudo, <b>igual para todos os perfis</b>: regras de trabalho, como usar as ferramentas, formato das respostas. A <b>personalidade</b> do perfil ativo não está aqui: ela é anexada depois deste texto. Vale a partir da próxima mensagem.</p>
+  <p>Use <code>{workspace}</code> (pasta de trabalho) e <code>{environment}</code> (sistema, ferramentas instaladas e a data de hoje) onde quiser que o sistema preencha. Se você tirar o <code>{environment}</code>, ele é anexado no fim mesmo assim, senão o modelo volta a achar que estamos na data do treinamento. A confirmação de comandos, o sudo, a trava de URLs de imagens e as demais proteções são feitas pelo código e <b>não dependem deste texto</b>. Arquivo: <span class="path" id="sysPath"></span></p>
+  <textarea id="sysText" spellcheck="false"></textarea>
+  <p id="sysMsg"></p>
+  <div class="row">
+    <button id="sysReset" type="button" title="Coloca o texto padrão do projeto no campo (só vale ao salvar)">Restaurar padrão</button>
+    <span class="spacer"></span>
+    <button id="sysCancel" type="button">Cancelar</button>
+    <button id="sysSave" type="button" class="primary">Salvar</button>
+  </div>
+</dialog>
 
 <dialog id="profDlg">
   <div id="profList">
@@ -483,6 +498,31 @@ $("profSave").addEventListener("click", saveProfile);
 $("profClose").addEventListener("click", () => $("profDlg").close());
 $("profBtn").addEventListener("click", async () => { await loadProfiles(); renderList(); showPane("list"); $("profDlg").showModal(); });
 $("profDlg").addEventListener("close", () => { crop.src = null; showPane("list"); });
+
+// ---- prompt de sistema global (arquivo no servidor; sem arquivo vale o padrão do projeto)
+let sysDefault = "";
+const markSys = custom => { $("sysBtn").textContent = custom ? "Prompt •" : "Prompt…"; };
+$("sysBtn").addEventListener("click", async () => {
+  try {
+    const j = await api("GET", "/api/system-prompt");
+    sysDefault = j.default;
+    $("sysText").value = j.prompt; $("sysPath").textContent = j.path; $("sysMsg").textContent = "";
+    markSys(j.custom);
+    $("sysDlg").showModal();
+  } catch (e) { alert(e.message); }
+});
+$("sysReset").addEventListener("click", () => { $("sysText").value = sysDefault; });
+$("sysCancel").addEventListener("click", () => $("sysDlg").close());
+$("sysSave").addEventListener("click", async () => {
+  try {
+    // texto igual ao padrão (ou vazio) apaga a personalização, para continuar recebendo as melhorias do padrão
+    const j = await api("PUT", "/api/system-prompt", { prompt: $("sysText").value });
+    markSys(j.custom);
+    $("sysDlg").close();
+    input.focus();
+  } catch (e) { $("sysMsg").textContent = e.message; }
+});
+api("GET", "/api/system-prompt").then(j => markSys(j.custom)).catch(() => {});
 
 // Migração única: a foto antiga ficava no localStorage; vira o perfil "Assistente". O editor do prompt inteiro foi removido.
 (async function init() {
