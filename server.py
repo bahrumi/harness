@@ -8,6 +8,8 @@ Sem dependências externas. Configuração por variáveis de ambiente:
   WORKSPACE     pasta das tools        (padrão: ./workspace)
   AUTO_APPROVE  1 executa comandos sem pedir confirmação (padrão: 0)
   VALIDATOR_MODEL modelo do modo bypass (padrão: o mesmo de MODEL)
+  WEB           0 desliga as tools de internet (padrão: 1)
+  SEARXNG_URL   usa uma instância SearXNG na busca, em vez do DuckDuckGo
   HOST / PORT   onde servir            (padrão: 127.0.0.1:8000)
 """
 import json
@@ -19,7 +21,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from agent import run_turn
+from agent import available_tools, run_turn, uses_sudo
 from validator import validate_command
 
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434").rstrip("/")
@@ -29,6 +31,7 @@ THINK = os.environ.get("THINK", "1") != "0"
 WORKSPACE = Path(os.environ.get("WORKSPACE", Path(__file__).parent / "workspace")).resolve()
 AUTO_APPROVE = os.environ.get("AUTO_APPROVE", "0") == "1"
 VALIDATOR_MODEL = os.environ.get("VALIDATOR_MODEL") or MODEL
+WEB = os.environ.get("WEB", "1") != "0"
 HOST = os.environ.get("HOST", "127.0.0.1")
 PORT = int(os.environ.get("PORT", "8000"))
 INDEX = Path(__file__).parent / "static" / "index.html"
@@ -103,6 +106,7 @@ class Handler(BaseHTTPRequestHandler):
             entry = pending.get(data.get("id"))
             if entry:
                 entry["allow"] = bool(data.get("allow"))
+                entry["password"] = str(data.get("password", ""))[:1000] if "password" in data else None
                 entry["event"].set()
             return self._send(200, b"{}")
         if self.path == "/api/chat" and isinstance(data.get("messages"), list):
@@ -120,28 +124,30 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
 
         def approve(name, args):
-            if AUTO_APPROVE:
-                return True, ""
-            if data.get("bypass"):
+            sudo = uses_sudo(name, args)  # sudo nunca é automático: sempre passa por você
+            if AUTO_APPROVE and not sudo:
+                return True, "", None
+            if data.get("bypass") and not sudo:
                 verdict, reason = validate_command(validator_chat, str(args.get("command", "")), str(WORKSPACE))
                 emit({"type": "validation", "verdict": verdict, "reason": reason})
                 if verdict == "safe":
-                    return True, ""
+                    return True, "", None
                 if verdict == "unsafe":
-                    return False, f"O validador de segurança bloqueou o comando: {reason}"
+                    return False, f"O validador de segurança bloqueou o comando: {reason}", None
                 # 'unsure': cai para a confirmação humana abaixo
             aid = uuid.uuid4().hex
-            entry = pending[aid] = {"event": threading.Event(), "allow": False}
+            entry = pending[aid] = {"event": threading.Event(), "allow": False, "password": None}
             try:
-                emit({"type": "approval", "id": aid, "name": name, "arguments": args})
+                emit({"type": "approval", "id": aid, "name": name, "arguments": args, "needs_password": sudo})
                 entry["event"].wait(APPROVAL_TIMEOUT)
-                return entry["allow"], "O usuário negou a execução."
+                return entry["allow"], "O usuário negou a execução.", entry["password"] if sudo else None
             finally:
                 pending.pop(aid, None)
 
         WORKSPACE.mkdir(parents=True, exist_ok=True)
         try:
-            run_turn(data["messages"], ollama_stream(data.get("model") or MODEL), emit, approve, WORKSPACE)
+            run_turn(data["messages"], ollama_stream(data.get("model") or MODEL), emit, approve, WORKSPACE,
+                     tools=available_tools(WEB))
         except (BrokenPipeError, ConnectionResetError):
             return  # navegador cancelou
         except Exception as e:

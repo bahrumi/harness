@@ -37,7 +37,9 @@
   .validation.unsafe .badge { background:#5a1f2b; color:#f2a3b0; }
   .validation.unsure .badge { background:#5a4a1f; color:#f0d38a; }
   label.bypass { display:flex; align-items:center; gap:6px; font-size:13px; color:var(--muted); cursor:pointer; }
-  .approval { display:flex; gap:8px; align-items:center; padding:8px 12px; border-top:1px solid var(--border); color:var(--text); }
+  .approval { flex-wrap:wrap; display:flex; gap:8px; align-items:center; padding:8px 12px; border-top:1px solid var(--border); color:var(--text); }
+  .approval input[type=password] { flex:1 1 220px; font:inherit; color:var(--text); background:var(--bg); border:1px solid var(--border); border-radius:8px; padding:6px 10px; outline:none; }
+  .approval input[type=password]:focus { border-color:var(--accent); }
   .approval .allow { background:var(--accent); border-color:var(--accent); color:#fff; }
   .empty { color:var(--muted); text-align:center; margin-top:20vh; }
   form { padding:12px 16px 16px; border-top:1px solid var(--border); background:var(--panel); }
@@ -114,7 +116,8 @@ function addMsg(role, content = "") {
 function addTool(call) {
   const fn = call.function || {};
   const args = typeof fn.arguments === "string" ? fn.arguments : JSON.stringify(fn.arguments || {}, null, 2);
-  const short = fn.name === "run_command" && fn.arguments?.command ? fn.arguments.command : args.replace(/\s+/g, " ");
+  const a = fn.arguments || {};
+  const short = a.command || a.query || a.url || a.path || args.replace(/\s+/g, " ");
   const el = document.createElement("details");
   el.className = "tool";
   const sum = document.createElement("summary");
@@ -152,7 +155,7 @@ function redraw() {
   if (!history.length) {
     const e = document.createElement("div");
     e.className = "empty";
-    e.textContent = "Peça algo ao agente. Ele pode listar, ler e escrever arquivos e rodar comandos no workspace.";
+    e.textContent = "Peça algo ao agente. Ele pode ler e escrever arquivos, rodar comandos (inclusive sudo, com a sua senha) e pesquisar na internet.";
     msgsEl.append(e);
   }
   const pending = [];
@@ -171,18 +174,34 @@ function askApproval(ev, block) {
   const box = document.createElement("div");
   box.className = "approval";
   const label = document.createElement("span");
-  label.textContent = "Executar este comando?";
+  label.textContent = ev.needs_password
+    ? "Este comando usa sudo. Digite sua senha (vale só para esta execução; não é salva nem enviada ao modelo):"
+    : "Executar este comando?";
+  let pw = null;
+  if (ev.needs_password) {
+    pw = document.createElement("input");
+    pw.type = "password";
+    pw.autocomplete = "off";
+    pw.placeholder = "senha do sudo (deixe vazio se ele não pedir)";
+    pw.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); box.querySelector(".allow").click(); } });
+  }
   const mk = (txt, allow, cls) => {
     const b = document.createElement("button");
     b.type = "button"; b.textContent = txt; b.className = cls;
     b.onclick = () => {
+      const body = { id: ev.id, allow };
+      if (allow && pw) body.password = pw.value;
+      if (pw) pw.value = "";
       box.remove();
-      fetch("/api/approve", { method: "POST", body: JSON.stringify({ id: ev.id, allow }) });
+      fetch("/api/approve", { method: "POST", body: JSON.stringify(body) });
     };
     return b;
   };
-  box.append(label, mk("Permitir", true, "allow"), mk("Negar", false, "deny"));
+  box.append(label);
+  if (pw) box.append(pw);
+  box.append(mk(ev.needs_password ? "Executar com sudo" : "Permitir", true, "allow"), mk("Negar", false, "deny"));
   block.append(box);
+  if (pw) pw.focus();
   scrollDown();
 }
 

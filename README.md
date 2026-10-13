@@ -24,14 +24,30 @@ Sem dependências além do Python 3.8+.
 | `list_dir` | lista uma pasta do workspace | não |
 | `read_file` | lê um arquivo do workspace | não |
 | `write_file` | cria/sobrescreve um arquivo no workspace | não |
-| `run_command` | roda um comando de shell (timeout 60s) | **sim**, botão Permitir/Negar na UI |
+| `web_search` | busca na internet (DuckDuckGo, ou SearXNG com `SEARXNG_URL`) | não |
+| `fetch_url` | baixa uma página http(s) e devolve o texto | não |
+| `run_command` | roda um comando de shell (timeout 60s; 300s com sudo) | **sim**, botão Permitir/Negar na UI |
 
 As tools de arquivo ficam restritas ao workspace (`./workspace`). **`run_command` não é um sandbox:** o comando roda com as suas permissões e só começa no workspace. Por isso a confirmação vem ligada; só use `AUTO_APPROVE=1` dentro de um container/VM.
+
+## Internet
+
+`web_search` e `fetch_url` usam só a stdlib. `fetch_url` recusa localhost, redes privadas e link-local (inclusive em redirecionamentos), para o modelo não alcançar serviços da sua máquina ou rede. O texto que volta vem marcado como conteúdo não confiável, mas uma página maliciosa ainda pode tentar induzir o modelo: fique de olho nos blocos de tool. A URL em si pode carregar dados (`?x=...`), então use `WEB=0` para desligar as duas tools se isso for um risco para você. A busca do DuckDuckGo é um scraping e às vezes cai no anti-bot; nesse caso o erro sugere `SEARXNG_URL`.
+
+## sudo
+
+Quando o comando contém `sudo`, a UI mostra um campo de senha junto do botão **Executar com sudo**. A senha:
+- **sempre passa por você**, mesmo com o Modo bypass ou `AUTO_APPROVE=1` ligados (o validador não decide nada sobre sudo);
+- vai só para aquela execução, por um pipe lido pelo shim `bin/sudo` (nunca por argumento, variável de ambiente ou arquivo), e depois é descartada;
+- não entra no histórico, no `localStorage`, nos eventos nem na saída devolvida ao modelo (se o comando a imprimir, vira `***`).
+
+Limite: enquanto roda, o comando aprovado consegue ler essa senha, como qualquer processo seu. **Leia o comando antes de executar.** O servidor escuta só em `127.0.0.1` por padrão; não exponha `HOST` na rede, porque a senha trafega em HTTP puro.
 
 ## Modo bypass (validador)
 
 Marcando **Modo bypass** na UI, cada `run_command` passa antes por uma segunda chamada ao modelo (`validator.py`) que **não vê a conversa**: só recebe o comando e o workspace, sem tools, temperatura 0, resposta em JSON. O veredito aparece no bloco da tool:
 
+- Comandos com sudo não passam pelo validador (veja acima).
 - 🛡 **Seguro**: o comando roda sozinho.
 - 🛡 **Bloqueado**: não roda; o motivo volta ao agente, que pode tentar outra abordagem.
 - 🛡 **Incerto** (validador fora do ar ou resposta ilegível): cai para a confirmação manual.
@@ -40,6 +56,12 @@ Por padrão usa o mesmo modelo (sem custo extra de VRAM); `VALIDATOR_MODEL` perm
 
 ## Configuração (variáveis de ambiente)
 
-`OLLAMA_URL` (`http://localhost:11434`), `MODEL` (`qwen3:8b`), `NUM_CTX` (`8192`), `THINK` (`1`; `0` desliga o raciocínio), `WORKSPACE` (`./workspace`), `AUTO_APPROVE` (`0`), `VALIDATOR_MODEL` (= `MODEL`), `HOST`, `PORT`.
+`OLLAMA_URL` (`http://localhost:11434`), `MODEL` (`qwen3:8b`), `NUM_CTX` (`8192`), `THINK` (`1`; `0` desliga o raciocínio), `WORKSPACE` (`./workspace`), `AUTO_APPROVE` (`0`), `VALIDATOR_MODEL` (= `MODEL`), `WEB` (`1`), `SEARXNG_URL`, `HOST`, `PORT`.
 
 `NUM_CTX` importa: o padrão do Ollama é 4096 tokens, pouco para loops de agente. Em 8 GB de VRAM, 12288 com o Qwen3 8B Q4 já joga parte do modelo na CPU (confira a coluna `PROCESSOR` do `ollama ps`, o ideal é `100% GPU`), por isso o padrão é 8192. Com `OLLAMA_FLASH_ATTENTION=1` e `OLLAMA_KV_CACHE_TYPE=q8_0` no serviço do Ollama dá para subir o contexto.
+
+## Testes
+
+```bash
+python3 -m unittest discover -s tests
+```
