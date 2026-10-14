@@ -1,3 +1,4 @@
+import json
 import os
 import stat
 import struct
@@ -469,3 +470,58 @@ class SudoTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EmptyAnswerTests(unittest.TestCase):
+    """O modelo pesquisou ou rodou algo e terminou sem escrever nada: um empurrão oculto, no máximo um por pedido."""
+
+    def run_model(self, replies, history=None):
+        it, sent, events = iter(replies), [], []
+
+        def stream(msgs, tools):
+            sent.append([dict(m) for m in msgs])
+            return iter(next(it))
+        with tempfile.TemporaryDirectory() as d:
+            agent.run_turn((history or []) + [{"role": "user", "content": "liste os arquivos"}], stream, events.append,
+                           lambda n, a: (True, "", None), Path(d), tools=agent.available_tools(False))
+        return [e["message"] for e in events if e["type"] == "message"], sent
+
+    CALL = [{"message": {"tool_calls": [{"function": {"name": "list_dir", "arguments": {}}}]}}]
+
+    def test_empty_answer_after_a_tool_gets_one_nudge(self):
+        msgs, sent = self.run_model([self.CALL, [{"message": {"thinking": "pronto", "content": ""}}],
+                                     [{"message": {"content": "A pasta está vazia."}}]])
+        notes = [m for m in msgs if m.get("tool_name") == "system_note"]
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(notes[0]["content"], agent.EMPTY_ANSWER_NUDGE)
+        self.assertEqual(sent[-1][-1]["content"], agent.EMPTY_ANSWER_NUDGE)    # o modelo viu o lembrete
+        self.assertEqual(msgs[-1]["content"], "A pasta está vazia.")
+
+    def test_empty_twice_stops_without_looping(self):
+        empty = [{"message": {"content": "<think>hm</think>"}}]
+        msgs, sent = self.run_model([self.CALL, empty, empty, empty])
+        self.assertEqual(len(sent), 3)
+        self.assertEqual(len([m for m in msgs if m.get("tool_name") == "system_note"]), 1)
+        self.assertEqual(msgs[-1], {"role": "assistant", "content": ""})
+
+    def test_empty_without_any_action_or_thinking_also_gets_the_nudge(self):
+        msgs, sent = self.run_model([[{"message": {"content": ""}}], [{"message": {"content": "Oi!"}}]])
+        self.assertEqual(len(sent), 2)
+        self.assertEqual(msgs[-1]["content"], "Oi!")
+
+    def test_no_nudge_when_a_visible_answer_already_exists(self):
+        # a resposta "OK" da conferência de imagens (gravada vazia) não dispara o empurrão
+        steps = [lambda m: {"message": {"content": "Veja ![g](https://img.org/g.png)"}}, lambda m: {"message": {"content": "OK"}}]
+        it, events, sent = iter(steps), [], []
+
+        def stream(msgs, tools):
+            sent.append(msgs)
+            return iter([next(it)(msgs)])
+        web._image_cache.clear()
+        with mock.patch.object(web, "_request", return_value=("image/png", "utf-8", _png(10, 10))), tempfile.TemporaryDirectory() as d:
+            agent.run_turn([{"role": "user", "content": "https://img.org/g.png"}], stream, events.append,
+                           lambda n, a: (True, "", None), Path(d), tools=agent.available_tools(True, True), vision=True)
+        msgs = [e["message"] for e in events if e["type"] == "message"]
+        self.assertEqual(len(sent), 2)
+        self.assertEqual(msgs[-1], {"role": "assistant", "content": ""})
+        self.assertNotIn("system_note", json.dumps(msgs))

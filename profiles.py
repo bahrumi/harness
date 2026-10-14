@@ -3,6 +3,7 @@
 profiles/<nome>/avatar.png       foto, só para a interface (nunca vai para o modelo)
 profiles/<nome>/personality.md   personalidade: o ÚNICO texto do perfil que o modelo recebe
 profiles/<nome>/model.txt        (opcional) nome do modelo do Ollama que este perfil usa; sem o arquivo vale o padrão
+profiles/<nome>/vision_model.txt (opcional) modelo de imagem: vê as imagens e as descreve para o agente (E8)
 
 (avatar_original.* guarda a foto original reduzida, só para reabrir o editor de recorte.)
 O nome da pasta é o nome do perfil. Dá para editar os arquivos à mão: o servidor lê a personalidade a cada mensagem.
@@ -69,7 +70,8 @@ class Profiles:
         out = []
         for d in sorted((p for p in self.root.iterdir() if p.is_dir() and NAME_RE.fullmatch(p.name)), key=lambda p: p.name.lower()):
             av = self.avatar_file(d.name)
-            out.append({"id": d.name, "name": d.name, "avatar": bool(av), "v": av.stat().st_mtime_ns if av else 0, "model": self.model(d.name)})
+            out.append({"id": d.name, "name": d.name, "avatar": bool(av), "v": av.stat().st_mtime_ns if av else 0, "model": self.model(d.name),
+                        "vision_model": self.vision_model(d.name)})
         return out
 
     def get(self, pid):
@@ -80,7 +82,7 @@ class Profiles:
         av = self.avatar_file(pid)
         return {"id": d.name, "name": d.name, "personality": p.read_text(encoding="utf-8", errors="replace") if p.is_file() else "",
                 "avatar": bool(av), "original": bool(self.original_file(pid)), "v": av.stat().st_mtime_ns if av else 0,
-                "model": self.model(pid)}
+                "model": self.model(pid), "vision_model": self.vision_model(pid)}
 
     def personality(self, pid) -> str:
         """Texto que vai para o modelo ('' se o perfil não existe, é inválido ou está vazio)."""
@@ -90,21 +92,33 @@ class Profiles:
         except (ProfileError, OSError):
             return ""
 
-    def model(self, pid) -> str:
-        """Modelo do Ollama deste perfil ('' = usar o padrão)."""
+    def _model_file(self, pid, name) -> str:
         try:
-            f = self._dir(pid) / "model.txt"
+            f = self._dir(pid) / name
             text = f.read_text(encoding="utf-8", errors="replace").strip() if f.is_file() else ""
         except (ProfileError, OSError):
             return ""
         return text if MODEL_RE.fullmatch(text) else ""
 
-    def save(self, pid, personality=KEEP, avatar=KEEP, original=KEEP, model=KEEP):
+    def model(self, pid) -> str:
+        """Modelo do Ollama deste perfil ('' = usar o padrão)."""
+        return self._model_file(pid, "model.txt")
+
+    def vision_model(self, pid) -> str:
+        """Modelo de imagem deste perfil ('' = nenhum: o agente vê as imagens, se puder)."""
+        return self._model_file(pid, "vision_model.txt")
+
+    def save(self, pid, personality=KEEP, avatar=KEEP, original=KEEP, model=KEEP, vision_model=KEEP):
         d = self._dir(pid)
-        if model is not KEEP and model not in (None, ""):
-            model = model.strip() if isinstance(model, str) else model
-            if not isinstance(model, str) or not MODEL_RE.fullmatch(model):
+
+        def check(value):
+            if value is KEEP or value in (None, ""):
+                return value
+            value = value.strip() if isinstance(value, str) else value
+            if not isinstance(value, str) or not MODEL_RE.fullmatch(value):
                 raise ProfileError("nome de modelo inválido (ex.: qwen3:8b ou hf.co/usuario/repo:Q4_K_M)")
+            return value
+        model, vision_model = check(model), check(vision_model)
         if personality is not KEEP and (not isinstance(personality, str) or len(personality) > MAX_PERSONALITY):
             raise ProfileError(f"personalidade inválida ou maior que {MAX_PERSONALITY} caracteres")
         images = {}
@@ -112,11 +126,13 @@ class Profiles:
             if val is not KEEP:
                 images[stem] = None if val is None else _image_from_data_url(val)
         d.mkdir(parents=True, exist_ok=True)
-        if model is not KEEP:
-            if model:
-                (d / "model.txt").write_text(model + "\n", encoding="utf-8")
+        for name, value in (("model.txt", model), ("vision_model.txt", vision_model)):
+            if value is KEEP:
+                continue
+            if value:
+                (d / name).write_text(value + "\n", encoding="utf-8")
             else:
-                (d / "model.txt").unlink(missing_ok=True)
+                (d / name).unlink(missing_ok=True)
         if personality is not KEEP:
             (d / "personality.md").write_text(personality, encoding="utf-8")
         elif not (d / "personality.md").exists():

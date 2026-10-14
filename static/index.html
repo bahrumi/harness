@@ -142,9 +142,13 @@
   figure.chat-img img { max-width:100%; border-radius:10px; border:1px solid var(--border); display:block; object-fit:contain; }
   figure.chat-img figcaption { color:var(--muted); font-size:13px; padding:4px 2px 0; }
   .msg.error { background:transparent; border:1px solid #c0475a; color:#e46d80; align-self:flex-start; }
+  .msg.note { background:transparent; color:var(--muted); font-size:13px; font-style:italic; align-self:flex-start; margin-left:calc(var(--av) + 10px); padding:2px 0; }
   details.think { color:var(--muted); font-size:13px; margin-bottom:6px; white-space:pre-wrap; }
   details.think summary { cursor:pointer; }
   body:not(.show-research) details.tool.research { display:none; }
+  /* resposta trocada depois da conferência de imagens (E8): some; com "Mostrar pesquisas", aparece apagada */
+  body:not(.show-research) .chat-row.superseded { display:none; }
+  .chat-row.superseded { opacity:.45; }
   details.tool { align-self:flex-start; max-width:92%; width:calc(100% - var(--av) - 10px); border:1px solid var(--border); border-radius:10px; background:var(--panel); font-size:13px; }
   details.tool > summary { cursor:pointer; padding:8px 12px; color:var(--muted); font-family:ui-monospace, Menlo, Consolas, monospace; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   details.tool.done > summary::before { content:"✓ "; color:#3fb27f; }
@@ -344,10 +348,14 @@
       <input id="profName" class="txt" maxlength="40" autocomplete="off" placeholder="Ex.: Luna">
     </div>
     <div class="field">
-      <label for="profModel">Modelo do Ollama (opcional: vazio usa o padrão)</label>
-      <input id="profModel" class="txt" list="modelList" autocomplete="off" maxlength="200" placeholder="padrão">
-      <datalist id="modelList"></datalist>
+      <label for="profModel">Modelo do agente (só aparecem modelos com ferramentas)</label>
+      <select id="profModel" class="txt"></select>
       <p class="hint" id="profModelHint"></p>
+    </div>
+    <div class="field">
+      <label for="profVision">Modelo de imagem (opcional: vê as imagens e as descreve para o agente)</label>
+      <select id="profVision" class="txt"></select>
+      <p class="hint" id="profVisionHint"></p>
     </div>
     <div class="field">
       <label>Foto (opcional)</label>
@@ -403,7 +411,7 @@ let convId = 0;                  // muda a cada troca de sessão: um pedido em a
 const enc = encodeURIComponent;
 const PROFKEY = "harness-profile";
 const lsGet = k => { try { return localStorage.getItem(k) || ""; } catch { return ""; } };
-let profiles = [], activeId = lsGet(PROFKEY), installedModels = [], modelsError = "";
+let profiles = [], activeId = lsGet(PROFKEY), installedModels = [], modelCaps = {}, modelsError = "";
 const profUrl = (id, what, v) => `/api/profiles/${enc(id)}/${what}?v=${v || 0}`;
 const activeProfile = () => profiles.find(p => p.id === activeId);
 const initialOf = name => name ? [...name][0].toUpperCase() : "IA";
@@ -503,29 +511,68 @@ const showPane = n => Object.entries(panes).forEach(([k, e]) => { e.hidden = k !
 let draft = null;   // perfil em edição: avatar/original undefined = não mexer, null = remover, string = nova imagem (data URL)
 
 const hasDraftAvatar = () => typeof draft.avatar === "string" || (draft.avatar === undefined && draft.hasAvatar);
-async function loadModels() {                       // modelos instalados no Ollama, para sugerir no campo
+// Modelos instalados no Ollama, com as capacidades que o servidor leu do /api/show (null = desconhecidas). O seletor do
+// agente só lista modelos com "tools" e o de imagem só os com "vision"; um modelo já salvo no perfil que não entra no
+// filtro continua aparecendo, marcado, para não sumir em silêncio.
+const capsOf = n => Object.prototype.hasOwnProperty.call(modelCaps, n) ? modelCaps[n] : null;
+async function loadModels() {
   try {
     const j = await api("GET", "/api/models");
-    installedModels = j.models || []; modelsError = j.error || "";
+    installedModels = j.models || []; modelCaps = j.capabilities || {}; modelsError = j.error || "";
     if (j.default) model = j.default;
-  } catch (e) { installedModels = []; modelsError = e.message; }
-  const dl = $("modelList");
-  dl.textContent = "";
-  installedModels.forEach(n => dl.append(new Option(n)));
-  $("profModel").placeholder = "padrão: " + model;
+  } catch (e) { installedModels = []; modelCaps = {}; modelsError = e.message; }
+  if (draft) fillModelSelects();
+}
+function fillSelect(sel, need, emptyLabel, current) {
+  sel.textContent = "";
+  sel.append(new Option(emptyLabel, ""));
+  installedModels.forEach(n => {
+    const c = capsOf(n);
+    if (c && !c.includes(need)) return;
+    let label = n;
+    if (!c) label += " (capacidades desconhecidas)";
+    else if (need === "tools" && c.includes("vision")) label += " · vê imagens";
+    sel.append(new Option(label, n));
+  });
+  if (current && ![...sel.options].some(o => o.value === current)) {
+    const why = !installedModels.includes(current) ? "não instalado" : need === "tools" ? "sem tools" : "sem visão";
+    sel.append(new Option(`${current} (${why})`, current));
+  }
+  sel.value = current || "";
+}
+function fillModelSelects() {
+  fillSelect($("profModel"), "tools", `Padrão (${model})`, draft.model || "");
+  fillSelect($("profVision"), "vision", "Nenhum (o agente vê, se puder)", draft.visionModel || "");
   updateModelHint();
 }
-function updateModelHint() {
-  const v = $("profModel").value.trim(), hint = $("profModelHint");
-  let text = "", warn = false;
-  if (!v) text = `Usa o modelo padrão (${model}).`;
-  else if (modelsError) text = modelsError;
-  else if (!installedModels.includes(v)) { text = `Esse modelo não está instalado. No terminal: ollama pull ${v}`; warn = true; }
-  else text = "Instalado no Ollama ✓";
-  hint.textContent = text;
-  hint.classList.toggle("warn", warn);
+function modelProblem(v, need) {                  // "" ou o aviso sobre o modelo escolhido
+  if (modelsError) return modelsError;
+  if (!installedModels.includes(v)) return `Esse modelo não está instalado. No terminal: ollama pull ${v}`;
+  const c = capsOf(v);
+  if (!c) return `Não consegui ler as capacidades deste modelo no Ollama (confira com: ollama show ${v}).`;
+  if (!c.includes(need)) return need === "tools" ? "Este modelo não aceita ferramentas (tools): o servidor não vai salvá-lo."
+                                                 : "Este modelo não vê imagens (vision): o servidor não vai salvá-lo.";
+  return "";
 }
-$("profModel").addEventListener("input", updateModelHint);
+function updateModelHint() {
+  const v = $("profModel").value, vv = $("profVision").value, agent = v || model;
+  let text, warn = false;
+  if (!v) text = `Usa o modelo padrão (${model}).`;
+  else if ((text = modelProblem(v, "tools"))) warn = true;
+  else text = "Instalado no Ollama ✓" + ((capsOf(v) || []).includes("vision") ? " Ele também vê imagens." : "");
+  $("profModelHint").textContent = text;
+  $("profModelHint").classList.toggle("warn", warn);
+  warn = false;
+  if (!vv) text = (capsOf(agent) || []).includes("vision") ? "Nenhum: o próprio agente vê as imagens."
+    : "Nenhum: o agente não vê imagens, então fica sem view_image e sem a conferência das imagens.";
+  else if ((text = modelProblem(vv, "vision"))) warn = true;
+  else text = "Vê imagens ✓ Ele descreve as imagens para o agente." + (vv !== agent
+    ? " Dois modelos diferentes podem não caber juntos em 8 GB de VRAM: o Ollama troca entre eles (alguns segundos a cada troca)." : "");
+  $("profVisionHint").textContent = text;
+  $("profVisionHint").classList.toggle("warn", warn);
+}
+$("profModel").addEventListener("change", () => { draft.model = $("profModel").value; updateModelHint(); });
+$("profVision").addEventListener("change", () => { draft.visionModel = $("profVision").value; updateModelHint(); });
 
 function renderDraftAvatar() {
   let url = null;
@@ -539,9 +586,9 @@ function openEdit() {
   $("profTitle").textContent = draft.id === null ? "Novo perfil" : `Editar perfil: ${draft.id}`;
   $("profName").value = draft.name; $("profName").disabled = draft.id !== null;
   $("profPers").value = draft.personality;
-  $("profModel").value = draft.model || "";
   $("profMsg").textContent = "";
   renderDraftAvatar();
+  fillModelSelects();                                // já com o modelo salvo, antes de a lista chegar
   loadModels();
   showPane("edit");
 }
@@ -554,13 +601,17 @@ function renderList() {
     row.className = "prof-item" + (p.id === activeId ? " active" : "");
     av.className = "avatar sm"; av.textContent = initialOf(p.name); paintAvatar(av, p.avatar ? profUrl(p.id, "avatar", p.v) : null);
     name.className = "name"; name.textContent = p.name;
-    if (p.model) { const m = document.createElement("small"); m.textContent = p.model; name.append(m); }
+    if (p.model || p.vision_model) {
+      const m = document.createElement("small");
+      m.textContent = [p.model, p.vision_model && "imagens: " + p.vision_model].filter(Boolean).join(" · ");
+      name.append(m);
+    }
     row.append(av, name);
     const btn = (txt, fn) => { const b = document.createElement("button"); b.type = "button"; b.textContent = txt; b.onclick = fn; row.append(b); };
     if (p.id === activeId) { const t = document.createElement("span"); t.className = "tag"; t.textContent = "em uso"; row.append(t); }
     else btn("Usar", () => { setActive(p.id); renderList(); });
     btn("Editar", async () => {
-      try { const d = await api("GET", `/api/profiles/${enc(p.id)}`); draft = { id: d.id, name: d.name, personality: d.personality, model: d.model || "", avatar: undefined, original: undefined, hasAvatar: d.avatar, hasOriginal: d.original, v: d.v }; openEdit(); }
+      try { const d = await api("GET", `/api/profiles/${enc(p.id)}`); draft = { id: d.id, name: d.name, personality: d.personality, model: d.model || "", visionModel: d.vision_model || "", avatar: undefined, original: undefined, hasAvatar: d.avatar, hasOriginal: d.original, v: d.v }; openEdit(); }
       catch (e) { alert(e.message); }
     });
     btn("Excluir", async () => {
@@ -610,7 +661,7 @@ function useCrop() {
 async function saveProfile() {
   const name = draft.id !== null ? draft.id : $("profName").value.trim();
   if (!name) { $("profMsg").textContent = "Dê um nome ao perfil."; return; }
-  const body = { personality: $("profPers").value, model: $("profModel").value.trim() };
+  const body = { personality: $("profPers").value, model: $("profModel").value, vision_model: $("profVision").value };
   if (draft.avatar !== undefined) body.avatar = draft.avatar;
   if (draft.original !== undefined) body.avatar_original = draft.original;
   try { await api("PUT", `/api/profiles/${enc(name)}`, body); }
@@ -647,7 +698,7 @@ $("avatarPick").addEventListener("click", () => $("avatarFile").click());
 $("avatarFile").addEventListener("change", e => { pickAvatar(e.target.files[0]); e.target.value = ""; });
 $("avatarEdit").addEventListener("click", editAvatar);
 $("avatarRemove").addEventListener("click", () => { draft.avatar = null; draft.original = null; renderDraftAvatar(); });
-$("profNew").addEventListener("click", () => { draft = { id: null, name: "", personality: "", model: "", avatar: undefined, original: undefined, hasAvatar: false, hasOriginal: false, v: 0 }; openEdit(); $("profName").focus(); });
+$("profNew").addEventListener("click", () => { draft = { id: null, name: "", personality: "", model: "", visionModel: "", avatar: undefined, original: undefined, hasAvatar: false, hasOriginal: false, v: 0 }; openEdit(); $("profName").focus(); });
 $("profCancel").addEventListener("click", () => showPane("list"));
 $("profSave").addEventListener("click", saveProfile);
 $("profClose").addEventListener("click", () => $("profDlg").close());
@@ -793,7 +844,7 @@ try { showResearchEl.checked = localStorage.getItem("harness-show-research") ===
 const syncResearch = () => document.body.classList.toggle("show-research", showResearchEl.checked);
 showResearchEl.addEventListener("change", () => { syncResearch(); try { localStorage.setItem("harness-show-research", showResearchEl.checked ? "1" : "0"); } catch {} });
 syncResearch();
-const RESEARCH = new Set(["web_search", "fetch_url", "search_images", "show_image", "check_images", "system_note"]);   // atividade de pesquisa: oculta
+const RESEARCH = new Set(["web_search", "fetch_url", "search_images", "show_image", "view_image", "check_images", "review_images", "system_note"]);   // atividade de pesquisa: oculta
 function researchStatus(calls) {                  // linha passageira enquanto o modelo pesquisa
   const c = (calls || []).find(x => RESEARCH.has(x.function?.name) && x.function.name !== "system_note");
   if (!c) return "";
@@ -801,6 +852,8 @@ function researchStatus(calls) {                  // linha passageira enquanto o
   if (name === "web_search") return `🔎 Pesquisando: ${a.query || ""}`;
   if (name === "search_images") return `🖼️ Buscando imagens: ${a.query || ""}`;
   if (name === "fetch_url") { let h = a.url || ""; try { h = new URL(h).hostname; } catch {} return `🌐 Lendo ${h}`; }
+  if (name === "view_image") return "👁️ Olhando a imagem…";
+  if (name === "review_images") return "👁️ Conferindo as imagens…";
   return "🖼️ Carregando imagem…";
 }
 const bypassEl = $("bypass");
@@ -914,11 +967,25 @@ function fillResult(block, text) {
   else if (block._call?.name === "show_image") addFigure(block, block._call.arguments || {});
 }
 
+// Conferência de imagens (E8): depois de um review_images, uma resposta com texto substitui a anterior (que mostrava
+// uma imagem que não servia) e a anterior some; uma resposta vazia (o "OK" do modelo) mantém a anterior.
+const reviewState = { last: null, target: null };
+function trackReview(m, el) {
+  if (m.role === "user") { reviewState.last = reviewState.target = null; return; }
+  if (m.role !== "assistant") return;
+  const calls = m.tool_calls || [];
+  if (calls.some(c => c.function?.name === "review_images")) { reviewState.target = reviewState.last; return; }
+  if (calls.length) return;
+  if (m.content && reviewState.target) reviewState.target.closest(".chat-row")?.classList.add("superseded");
+  if (m.content) reviewState.last = el;
+  reviewState.target = null;
+}
+
 // Desenha uma mensagem do histórico. `pending` guarda os blocos de tools aguardando resultado.
 function renderMessage(m, pending) {
-  if (m.role === "user") addMsg("user", m.content);
+  if (m.role === "user") { addMsg("user", m.content); trackReview(m); }
   else if (m.role === "assistant") {
-    if (m.content) addMsg("assistant", m.content);
+    trackReview(m, m.content ? addMsg("assistant", m.content) : null);
     (m.tool_calls || []).forEach(c => pending.push(addTool(c)));
   } else if (m.role === "tool") {
     const block = pending.shift();
@@ -952,10 +1019,18 @@ function redraw() {
     msgsEl.append(e);
   }
   const pending = [];
+  reviewState.last = reviewState.target = null;
   history.forEach(m => renderMessage(m, pending));
-  scrollDown();
+  scrollDown(true);
 }
-const scrollDown = () => { logEl.scrollTop = logEl.scrollHeight; };
+// Só acompanha o fim da conversa se o usuário já estava lá: rolar para cima durante a resposta não é desfeito.
+let stickToBottom = true;
+logEl.addEventListener("scroll", () => { stickToBottom = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 80; });
+const scrollDown = (force = false) => {
+  if (!force && !stickToBottom) return;
+  logEl.scrollTop = logEl.scrollHeight;
+  stickToBottom = true;
+};
 
 function setBusy(busy) {
   sendBtn.textContent = busy ? "Parar" : "Enviar";
@@ -996,7 +1071,7 @@ function askApproval(ev, block) {
   box.append(mk(ev.needs_password ? "Executar com sudo" : ev.verdict === "unsafe" ? "Executar mesmo assim" : "Permitir", true, "allow"), mk("Negar", false, "deny"));
   block.append(box);
   if (pw) pw.focus();
-  scrollDown();
+  scrollDown(true);                              // pedido de aprovação: precisa ser visto
 }
 
 const VERDICTS = { safe: "Seguro", unsafe: "Recusado", unsure: "Incerto" };
@@ -1037,6 +1112,8 @@ async function send(text) {
   if (history.length === 0) msgsEl.textContent = "";
   history.push({ role: "user", content: text });
   const userEl = addMsg("user", text);
+  scrollDown(true);                              // quem acabou de enviar quer ver a resposta chegando
+  trackReview({ role: "user" });
 
   const turn = [], pending = [];
   let cur = null, failed = false, statusEl = null;
@@ -1081,6 +1158,7 @@ async function send(text) {
       if (m.role === "assistant" && cur) {
         render(cur.el, m.content, cur.reasoning, cur.secs, true);
         if (cur.el.closest(".chat-row").classList.contains("blank")) cur.el.closest(".chat-row").remove();
+        trackReview(m, cur.el);
         (m.tool_calls || []).forEach(c => pending.push(addTool(c)));
       } else renderMessage(m, pending);
       if (m.role === "assistant") cur = null;
@@ -1093,6 +1171,10 @@ async function send(text) {
     } else if (ev.type === "error") {
       failed = true;
       addMsg("error", "Erro: " + ev.message);
+    } else if (ev.type === "done") {
+      // nota só na tela (não vai para o histórico): o pedido acabou sem nenhum texto para o usuário
+      if (!failed && !turn.some(m => m.role === "assistant" && (m.content || "").trim()))
+        addMsg("note", "O modelo terminou sem escrever uma resposta. Tente pedir de novo.");
     }
     scrollDown();
   }

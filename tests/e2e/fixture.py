@@ -37,11 +37,17 @@ class FakeOllama:
     """Servidor HTTP que imita o Ollama. `script` é uma lista de respostas (uma por chamada de chat) ou uma função
     (corpo_da_requisição) -> resposta. Chamadas estruturadas (corpo com `format`: o validador) respondem
     `structured_reply` (padrão: {}, que o validador lê como "unsure") e o corpo delas fica em `structured`.
-    `requests` guarda o corpo JSON de cada chamada de chat sem `format`."""
+    `requests` guarda o corpo JSON de cada chamada de chat sem `format`. `POST /api/show` (capacidades) responde
+    `model_caps[modelo]` se houver (None = 404, modelo desconhecido), senão `capabilities` (padrão: sem "vision"); o
+    corpo fica em `shows`. `GET /api/tags` lista `models` (nome ou dict com digest/modified_at)."""
 
-    def __init__(self, script):
+    def __init__(self, script, capabilities=("completion", "tools"), model_caps=None, models=("fake:latest",)):
         self.script = script
+        self.capabilities = list(capabilities)
+        self.model_caps = dict(model_caps or {})
+        self.models = list(models)
         self.requests = []
+        self.shows = []
         self.structured = []
         self.structured_reply = {}
         self._lock = threading.Lock()
@@ -49,7 +55,7 @@ class FakeOllama:
 
         class H(BaseHTTPRequestHandler):
             def do_GET(self):
-                body = json.dumps({"models": [{"name": "fake:latest"}]}).encode()
+                body = json.dumps({"models": [m if isinstance(m, dict) else {"name": m} for m in fake.models]}).encode()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -57,7 +63,17 @@ class FakeOllama:
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                if "format" in body:
+                if self.path == "/api/show":
+                    fake.shows.append(body)
+                    caps = fake.model_caps.get(body.get("model"), fake.capabilities)
+                    if caps is None:
+                        self.send_response(404)
+                        self.send_header("Content-Length", "2")
+                        self.end_headers()
+                        self.wfile.write(b"{}")
+                        return
+                    out = json.dumps({"capabilities": list(caps)}).encode()
+                elif "format" in body:
                     fake.structured.append(body)
                     out = (json.dumps({"message": {"content": json.dumps(fake.structured_reply)}}) + "\n").encode()
                 else:
@@ -264,8 +280,8 @@ class E2ETestCase(unittest.TestCase):
             except Exception:
                 pass
 
-    def start(self, script, auto_approve=False, socks=None):
-        self.ollama = FakeOllama(script).start()
+    def start(self, script, auto_approve=False, socks=None, capabilities=("completion", "tools"), **ollama):
+        self.ollama = FakeOllama(script, capabilities, **ollama).start()
         self._closers.append(self.ollama.stop)
         self.srv = HarnessServer(self.ollama.url, auto_approve, socks).start()
         self._closers.append(self.srv.stop)

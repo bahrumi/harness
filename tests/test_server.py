@@ -31,6 +31,9 @@ class FakeOllama(BaseHTTPRequestHandler):
 
     def do_POST(self):
         d = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/api/show":                     # detecção de visão (E8): não é uma chamada de chat
+            self.send_response(200); self.end_headers(); self.wfile.write(json.dumps({"capabilities": ["completion", "tools"]}).encode())
+            return
         FakeOllama.seen.append((d["model"], "format" in d))
         if "format" not in d:
             FakeOllama.systems.append(d["messages"][0]["content"])
@@ -211,7 +214,9 @@ class ServerTests(unittest.TestCase):
     def test_installed_models_endpoint(self):
         status, _, body = self.req("GET", "/api/models")
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body), {"models": ["hf.co/x/y:Q4_K_M", "qwen3:8b"], "default": server.MODEL})
+        caps = ["completion", "tools"]
+        self.assertEqual(json.loads(body), {"models": ["hf.co/x/y:Q4_K_M", "qwen3:8b"], "default": server.MODEL,
+                                            "capabilities": {"hf.co/x/y:Q4_K_M": caps, "qwen3:8b": caps}})
         old = server.OLLAMA_URL
         server.OLLAMA_URL = "http://127.0.0.1:1"                      # Ollama desligado
         try:
