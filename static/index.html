@@ -139,6 +139,11 @@
   .md-img { max-width:100%; height:auto; border-radius:8px; vertical-align:middle; object-fit:contain; }
   .img-fail { color:var(--muted); font-size:13px; }
   figure.chat-img { margin:0; max-width:92%; }
+  details.seen { align-self:flex-start; margin-left:calc(var(--av) + 10px); max-width:92%; width:calc(100% - var(--av) - 10px); border:1px dashed var(--border); border-radius:10px; font-size:13px; color:var(--muted); }
+  details.seen > summary { cursor:pointer; padding:6px 12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  details.seen .seen-body { display:flex; gap:10px; padding:4px 12px 10px; align-items:flex-start; }
+  details.seen img { width:96px; max-height:96px; object-fit:cover; border-radius:6px; border:1px solid var(--border); flex:none; }
+  details.seen p { margin:0; white-space:pre-wrap; word-break:break-word; color:var(--text); }
   figure.chat-img img { max-width:100%; border-radius:10px; border:1px solid var(--border); display:block; object-fit:contain; }
   figure.chat-img figcaption { color:var(--muted); font-size:13px; padding:4px 2px 0; }
   .msg.error { background:transparent; border:1px solid #c0475a; color:#e46d80; align-self:flex-start; }
@@ -965,6 +970,36 @@ function fillResult(block, text) {
   block.classList.add("done");
   if (text.startsWith("Erro:")) block.classList.add("failed");
   else if (block._call?.name === "show_image") addFigure(block, block._call.arguments || {});
+  else if (["view_image", "review_images"].includes(block._call?.name)) addSeen(block, text);
+}
+
+// O que o modelo de visão viu: a descrição que o agente recebeu, sempre visível (mesmo com as pesquisas ocultas),
+// com uma miniatura para conferir. O texto vem do resultado da tool (formato do agent.view_image / review_text).
+const SEEN_RE = /\[imagem vista: (\S+)\][^\n]*\n(?:\[Descriç[^\n]*\]\n)?([\s\S]*?)(?=\n- \[imagem vista: |\nPedido do usuário: |\n\[Descrições feitas|$)/g;
+function addSeen(block, text) {
+  let after = block;
+  for (const [, url, desc] of text.matchAll(SEEN_RE)) {
+    if (!desc.trim() || !/^https?:\/\//i.test(url)) continue;
+    const d = document.createElement("details");
+    d.className = "seen";
+    d.open = true;
+    const sum = document.createElement("summary");
+    sum.textContent = "👁 O modelo viu: " + desc.trim().split("\n")[0];
+    sum.title = url;
+    const body = document.createElement("div");
+    body.className = "seen-body";
+    const img = document.createElement("img");
+    img.src = "/api/image?u=" + encodeURIComponent(url);
+    img.alt = "";
+    img.loading = "lazy";
+    img.referrerPolicy = "no-referrer";
+    const p = document.createElement("p");
+    p.textContent = desc.trim();
+    body.append(img, p);
+    d.append(sum, body);
+    after.after(d);
+    after = d;
+  }
 }
 
 // Conferência de imagens (E8): depois de um review_images, uma resposta com texto substitui a anterior (que mostrava

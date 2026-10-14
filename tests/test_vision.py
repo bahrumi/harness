@@ -433,6 +433,8 @@ class VisionServerTests(unittest.TestCase):
         return r.status, raw
 
     def script(self, body):
+        if "tools" not in body:                             # a chamada isolada que descreve a imagem
+            return "Um gato laranja num sofá."
         last = body["messages"][-1]
         if last["role"] == "user" and not last.get("images"):
             return call("view_image", url="https://img.org/gato.png")
@@ -445,10 +447,16 @@ class VisionServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertNotIn(b64(IMAGES["https://img.org/gato.png"]).encode(), raw)          # nem nos eventos
         self.assertEqual(self.ollama.shows, [{"model": "qwen3:8b"}])
-        reqs = self.ollama.requests
+        reqs = [r for r in self.ollama.requests if "tools" in r]
+        described = [r for r in self.ollama.requests if "tools" not in r]
         self.assertEqual(len(reqs), 2)
         self.assertIn("view_image", [t["function"]["name"] for t in reqs[0]["tools"]])
-        self.assertEqual(images_in(reqs[1]["messages"]), [b64(IMAGES["https://img.org/gato.png"])])
+        # o próprio agente (tem "vision") descreve a imagem numa chamada isolada; a conversa recebe só o texto
+        self.assertEqual(len(described), 1)
+        self.assertEqual(described[0]["model"], "qwen3:8b")
+        self.assertEqual(images_in(described[0]["messages"]), [b64(IMAGES["https://img.org/gato.png"])])
+        self.assertEqual(images_in(reqs[1]["messages"]), [])
+        self.assertIn("Um gato laranja num sofá.", json.dumps(reqs[1]["messages"], ensure_ascii=False))
         self.assertEqual({key for _, key in self.net.calls}, {f"sessao:{sid}"})
         hist_file = self.srv.sessions_dir / sid / "history.json"
         saved = hist_file.read_text()
@@ -642,17 +650,19 @@ class ImageModelTests(ServerBase):
 
     def test_fallbacks(self):
         self.start(vision_script())
-        # modelo de imagem sem "vision": ignorado; o agente com visão vê direto
+        # modelo de imagem sem "vision": ignorado; o agente com visão descreve a imagem para si mesmo (chamada isolada)
+        server._describe_cache.clear()
         server.PROFILES.save("A", model="visto:1", vision_model="agente:1")
         self.chat("A")
-        self.assertEqual(self.describe_requests(), [])
-        self.assertTrue(any(images_in(r["messages"]) for r in self.agent_requests()))
-        # o mesmo modelo nos dois campos: vê direto, sem chamada separada
+        self.assertEqual([r["model"] for r in self.describe_requests()], ["visto:1"])
+        self.assertFalse(any(images_in(r["messages"]) for r in self.agent_requests()))
+        # o mesmo modelo nos dois campos: idem
         self.ollama.requests.clear()
+        server._describe_cache.clear()
         server.PROFILES.save("B", model="visto:1", vision_model="visto:1")
         self.chat("B")
-        self.assertEqual(self.describe_requests(), [])
-        self.assertTrue(any(images_in(r["messages"]) for r in self.agent_requests()))
+        self.assertEqual([r["model"] for r in self.describe_requests()], ["visto:1"])
+        self.assertFalse(any(images_in(r["messages"]) for r in self.agent_requests()))
         # nenhum dos dois vê: sem view_image
         self.ollama.requests.clear()
         server.PROFILES.save("C", model="agente:1", vision_model="embed:1")

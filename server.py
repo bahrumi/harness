@@ -723,14 +723,17 @@ class Handler(BaseHTTPRequestHandler):
         watcher.start()
         try:
             workspace.mkdir(parents=True, exist_ok=True)
-            # Visão (view_image precisa da internet; sem ela nem pergunta): o modelo de imagem do perfil, se tiver
-            # "vision", descreve as imagens para o agente; senão o próprio agente as vê, se tiver "vision".
+            # Visão (view_image precisa da internet; sem ela nem pergunta): quem vê as imagens é o modelo de imagem do
+            # perfil, se tiver "vision"; senão o próprio agente, se tiver "vision". Nos dois casos a imagem é descrita
+            # numa chamada isolada e o agente recebe a descrição em texto: o usuário consegue lê-la na conversa (e ela
+            # custa bem menos contexto que a imagem). Com o mesmo modelo, o Ollama não precisa trocar de modelo.
             describe, vision = None, False
             if WEB:
                 vmodel = PROFILES.vision_model(profile)
-                if vmodel and vmodel != model and model_has_vision(vmodel):
-                    describe = image_describer(vmodel, link)
-                vision = describe is not None or model_has_vision(model)
+                seer = vmodel if vmodel and model_has_vision(vmodel) else model if model_has_vision(model) else None
+                if seer:
+                    describe = image_describer(seer, link)
+                vision = describe is not None
             run_turn(history, ollama_stream(model, data.get("think"), SETTINGS.sampling, link), emit, approve, workspace,
                      tools=available_tools(WEB, vision), personality=PROFILES.personality(data.get("profile")), num_ctx=NUM_CTX,
                      system_template=SYSTEM_PROMPT.custom(), vision=vision, describe=describe)
