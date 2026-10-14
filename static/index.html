@@ -149,6 +149,11 @@
   details.seen p.verdict.bad { color:#e46d80; }
   figure.chat-img img { max-width:100%; border-radius:10px; border:1px solid var(--border); display:block; object-fit:contain; }
   figure.chat-img figcaption { color:var(--muted); font-size:13px; padding:4px 2px 0; }
+  figure.chat-img.generated img { max-width:min(100%, 512px); }
+  figure.chat-img.generated summary { cursor:pointer; }
+  figure.chat-img.generated .gen-prompt { margin:4px 0 0; white-space:pre-wrap; word-break:break-word; color:var(--text); }
+  #cfgDlg select#igCheckpoint { min-width:0; width:100%; text-overflow:ellipsis; }
+  #igMsg { min-height:1.2em; } #igMsg.ok { color:#3fb27f; } #igMsg.bad { color:#e46d80; }
   .msg.error { background:transparent; border:1px solid #c0475a; color:#e46d80; align-self:flex-start; }
   .msg.note { background:transparent; color:var(--muted); font-size:13px; font-style:italic; align-self:flex-start; margin-left:calc(var(--av) + 10px); padding:2px 0; }
   details.think { color:var(--muted); font-size:13px; margin-bottom:6px; white-space:pre-wrap; }
@@ -224,7 +229,7 @@
   <div class="sess-head"><div id="sessTitle"></div><div id="sessFolder"></div></div>
   <span id="sessExtra"><button id="agentsBtn" type="button" hidden title="Memória do projeto: as anotações do agente sobre esta pasta, incluídas no contexto de toda mensagem">AGENTS.md</button></span><!-- ações da sessão ativa -->
   <button id="torBtn" class="off hbtn" type="button" title="Pesquisas do agente pelo Tor: o provedor não vê o que é pesquisado e os sites não veem quem pesquisa" aria-label="Tor">🧅</button>
-  <button id="cfgBtn" class="hbtn" type="button" title="Configurações: raciocínio, modo bypass, pesquisas e amostragem" aria-label="Abrir as configurações">⚙</button>
+  <button id="cfgBtn" class="hbtn" type="button" title="Configurações: raciocínio, modo bypass, pesquisas, amostragem e geração de imagens" aria-label="Abrir as configurações">⚙</button>
   <span class="model" id="model"></span>
   <select id="profileSel" title="Perfil do modelo: define a foto e a personalidade"></select>
   <button id="profBtn" title="Criar e editar perfis (foto + personalidade + modelo)">Perfis…</button>
@@ -320,8 +325,25 @@
   </div>
   <div id="sampGrid" class="samp-grid"></div>
   <p id="cfgMsg" role="status"></p>
+  <h3>Geração de imagens (ComfyUI)</h3>
+  <p>O agente pode <b>criar</b> imagens com um modelo de difusão (SDXL) no ComfyUI da sua máquina (<code id="igUrl">http://127.0.0.1:8188</code>). Durante a geração, o modelo do Ollama sai da VRAM e volta na próxima mensagem. As imagens ficam em <code>imagens-geradas/</code> na pasta da sessão. Veja a instalação no README.</p>
+  <div class="field">
+    <label class="check"><input type="checkbox" id="igEnabled"> Habilitar a geração de imagens</label>
+  </div>
+  <div class="samp-grid">
+    <div class="field"><label for="igCheckpoint">Checkpoint</label><select id="igCheckpoint" class="sel"></select></div>
+    <div class="field"><label for="igWidth">Largura padrão</label><input id="igWidth" class="txt" type="number" min="512" max="1536" step="64"></div>
+    <div class="field"><label for="igHeight">Altura padrão</label><input id="igHeight" class="txt" type="number" min="512" max="1536" step="64"></div>
+    <div class="field"><label for="igSteps">Passos (steps)</label><input id="igSteps" class="txt" type="number" min="1" max="100" step="1"></div>
+    <div class="field"><label for="igCfg">CFG</label><input id="igCfg" class="txt" type="number" min="1" max="30" step="0.5"></div>
+  </div>
+  <div class="presets">
+    <button id="igTest" type="button" title="Consulta o ComfyUI local e lista os checkpoints instalados">Testar conexão</button>
+    <button id="igSave" type="button" class="primary">Salvar geração de imagens</button>
+  </div>
+  <p id="igMsg" role="status"></p>
   <div class="row">
-    <button id="sampSave" type="button" class="primary">Salvar</button>
+    <button id="sampSave" type="button" class="primary" title="Salva a amostragem (a geração de imagens tem o próprio botão)">Salvar</button>
     <span class="spacer"></span>
     <button id="cfgClose" type="button">Fechar</button>
   </div>
@@ -814,14 +836,64 @@ async function loadSampling() {
     sampPresets = j.sampling_presets || sampPresets;
     fillSampling(j.sampling);
     $("safeSearch").checked = j.safe_search !== false;
-  } catch (e) { cfgMsg("Não foi possível carregar a amostragem: " + e.message, "bad"); }
+    fillImagegen(j.imagegen || {}, j.comfyui_url);
+  } catch (e) { cfgMsg("Não foi possível carregar a amostragem: " + e.message, "bad"); return; }
+  if ($("igEnabled").checked) imagegenCheck(true);       // lista os checkpoints sem atrapalhar quem só abriu o painel
 }
+
+// Geração de imagens (E12): guardada no servidor (settings.json). O select de checkpoints vem do próprio ComfyUI.
+const igMsg = (t, cls = "") => { $("igMsg").textContent = t; $("igMsg").className = cls; };
+let igSaved = {}, igNames = [];
+function fillCheckpoints(names) {
+  igNames = names;
+  const sel = $("igCheckpoint"), want = igSaved.checkpoint || "";
+  sel.textContent = "";
+  const add = (value, label) => { const o = document.createElement("option"); o.value = value; o.textContent = label; sel.append(o); };
+  add("", names.length ? "— escolha um checkpoint —" : "— nenhum (teste a conexão) —");
+  names.forEach(n => add(n, n));
+  if (want && !names.includes(want)) add(want, want + (names.length ? " (não encontrado no ComfyUI)" : ""));
+  sel.value = want;
+}
+function fillImagegen(ig, url) {
+  igSaved = ig;
+  if (url) $("igUrl").textContent = url;
+  $("igEnabled").checked = !!ig.enabled;
+  $("igWidth").value = ig.width ?? ""; $("igHeight").value = ig.height ?? "";
+  $("igSteps").value = ig.steps ?? ""; $("igCfg").value = ig.cfg ?? "";
+  fillCheckpoints(igNames);
+}
+async function imagegenCheck(quiet) {
+  if (!quiet) igMsg("Consultando o ComfyUI…");
+  try {
+    const j = await api("GET", "/api/imagegen/check");
+    if (j.ok) {
+      fillCheckpoints(j.checkpoints || []);
+      if (!quiet) igMsg(`ComfyUI acessível: ${j.checkpoints.length} checkpoint(s)` + (j.workflow ? `; usando o fluxo personalizado ${j.workflow}.` : "."), "ok");
+    } else if (!quiet) igMsg("ComfyUI inacessível: " + j.error, "bad");
+  } catch (e) { if (!quiet) igMsg(e.message, "bad"); }
+}
+$("igTest").addEventListener("click", () => imagegenCheck(false));
+$("igSave").addEventListener("click", async () => {
+  const body = { enabled: $("igEnabled").checked, checkpoint: $("igCheckpoint").value };
+  for (const [k, id] of [["width", "igWidth"], ["height", "igHeight"], ["steps", "igSteps"], ["cfg", "igCfg"]]) {
+    const v = $(id).value.trim().replace(",", ".");
+    if (v === "") continue;
+    const n = Number(v);
+    if (!Number.isFinite(n)) { igMsg(`${$(id).labels[0].textContent}: valor inválido.`, "bad"); return; }
+    body[k] = n;
+  }
+  try {
+    const j = await api("PUT", "/api/settings", { imagegen: body });
+    fillImagegen(j.imagegen, j.comfyui_url);
+    igMsg(j.imagegen.enabled && !j.imagegen.checkpoint ? "Salvo, mas escolha um checkpoint para gerar." : "Salvo.", "ok");
+  } catch (e) { igMsg(e.message, "bad"); }
+});
 $("safeSearch").addEventListener("change", async e => {
   const want = e.target.checked;
   try { const j = await api("PUT", "/api/settings", { safe_search: want }); e.target.checked = j.safe_search !== false; $("safeMsg").textContent = "Salvo."; }
   catch (err) { e.target.checked = !want; $("safeMsg").textContent = "Erro: " + err.message; }
 });
-$("cfgBtn").addEventListener("click", async () => { cfgMsg(""); $("cfgDlg").showModal(); await loadSampling(); });
+$("cfgBtn").addEventListener("click", async () => { cfgMsg(""); igMsg(""); $("cfgDlg").showModal(); await loadSampling(); });
 $("cfgClose").addEventListener("click", () => $("cfgDlg").close());
 $("sampThink").addEventListener("click", () => { fillSampling(sampPresets.think); cfgMsg("Preenchido (ainda não salvo)."); });
 $("sampNoThink").addEventListener("click", () => { fillSampling(sampPresets.no_think); cfgMsg("Preenchido (ainda não salvo)."); });
@@ -864,10 +936,11 @@ const syncResearch = () => document.body.classList.toggle("show-research", showR
 showResearchEl.addEventListener("change", () => { syncResearch(); try { localStorage.setItem("harness-show-research", showResearchEl.checked ? "1" : "0"); } catch {} });
 syncResearch();
 const RESEARCH = new Set(["web_search", "fetch_url", "search_images", "show_image", "view_image", "check_images", "review_images", "system_note"]);   // atividade de pesquisa: oculta
-function researchStatus(calls) {                  // linha passageira enquanto o modelo pesquisa
-  const c = (calls || []).find(x => RESEARCH.has(x.function?.name) && x.function.name !== "system_note");
+function researchStatus(calls) {                  // linha passageira enquanto o modelo pesquisa (ou gera uma imagem)
+  const c = (calls || []).find(x => (RESEARCH.has(x.function?.name) && x.function.name !== "system_note") || x.function?.name === "generate_image");
   if (!c) return "";
   const a = c.function.arguments || {}, name = c.function.name;
+  if (name === "generate_image") return "🎨 Gerando a imagem no ComfyUI…";
   if (name === "web_search") return `🔎 Pesquisando: ${a.query || ""}`;
   if (name === "search_images") return `🖼️ Buscando imagens: ${a.query || ""}`;
   if (name === "fetch_url") { let h = a.url || ""; try { h = new URL(h).hostname; } catch {} return `🌐 Lendo ${h}`; }
@@ -937,7 +1010,7 @@ function addTool(call) {
   const fn = call.function || {};
   const args = typeof fn.arguments === "string" ? fn.arguments : JSON.stringify(fn.arguments || {}, null, 2);
   const a = fn.arguments || {};
-  const short = a.command || a.query || a.url || a.path || args.replace(/\s+/g, " ");
+  const short = a.command || a.query || a.url || a.path || a.prompt || args.replace(/\s+/g, " ");
   const el = document.createElement("details");
   el.className = "tool" + (RESEARCH.has(fn.name) ? " research" : "");
   const sum = document.createElement("summary");
@@ -986,7 +1059,41 @@ function fillResult(block, text) {
   block.classList.add("done");
   if (text.startsWith("Erro:")) block.classList.add("failed");
   else if (block._call?.name === "show_image") addFigure(block, block._call.arguments || {});
+  else if (block._call?.name === "generate_image") addGenerated(block, text);
   else if (["view_image", "review_images"].includes(block._call?.name)) addSeen(block, text);
+}
+
+// generate_image (E12): a imagem está na pasta da sessão (imagens-geradas/) e vem pela rota local dela, nunca da
+// internet. O nome e o prompt saem do resultado da tool (formato do server.image_generator), também ao recarregar.
+const GEN_RE = /^Imagem gerada[^\n]*?: imagens-geradas\/([A-Za-z0-9][A-Za-z0-9._-]*\.(?:png|jpe?g|webp)) \(([^)\n]*)\)/;
+function addGenerated(block, text) {
+  const m = text.match(GEN_RE);
+  if (!m || !activeSid) return;
+  const prompt = (text.match(/\nPrompt: ([^\n]*)/) || [])[1] || "";
+  const src = `/api/sessions/${enc(activeSid)}/generated/${enc(m[1])}`;
+  const fig = document.createElement("figure");
+  fig.className = "chat-img generated";
+  fig.style.alignSelf = "flex-start";
+  fig.style.marginLeft = "calc(var(--av) + 10px)";
+  const link = document.createElement("a");
+  link.href = src; link.target = "_blank"; link.rel = "noopener noreferrer";
+  link.title = "Abrir a imagem em tamanho real";
+  const img = document.createElement("img");
+  img.src = src;
+  img.alt = prompt;
+  img.loading = "lazy";
+  link.append(img);
+  const cap = document.createElement("figcaption");
+  const d = document.createElement("details");
+  const s = document.createElement("summary");
+  s.textContent = `🎨 imagens-geradas/${m[1]} · ${m[2].split(",")[0]}`;
+  const p = document.createElement("p");
+  p.className = "gen-prompt";
+  p.textContent = prompt;
+  d.append(s, p);
+  cap.append(d);
+  fig.append(link, cap);
+  block.after(fig);
 }
 
 // O que o modelo de visão viu: a descrição que o agente recebeu e a avaliação do juiz (combina ou não com o pedido),

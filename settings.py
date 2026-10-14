@@ -4,11 +4,14 @@
   tor_commands  run_command sob torsocks quando o Tor está ligado (padrão: desligado)
   safe_search   busca segura (SafeSearch) no DuckDuckGo e no Bing (padrão: ligada; desligada = sem filtro)
   sampling      opções de amostragem mandadas ao Ollama no chat (padrão: {} = não manda nada, vale o Modelfile)
+  imagegen      geração de imagens pelo ComfyUI local (E12): enabled (padrão: desligado), checkpoint, width/height,
+                steps, cfg, sampler, scheduler, timeout (veja IMAGEGEN)
 
 O arquivo é lido a cada uso (pode ser editado à mão); campos ausentes ou inválidos no arquivo valem o padrão.
 """
 import json
 import os
+import re
 import tempfile
 import threading
 from pathlib import Path
@@ -33,6 +36,89 @@ SAMPLING_PRESETS = {
 
 class SettingsError(Exception):
     pass
+
+
+# Geração de imagens (E12): chave -> (padrão, validador). O PUT mescla com o que já está gravado.
+CKPT_RE = re.compile(r"^[^\x00-\x1f\x7f]{1,255}$")
+NAME_RE = re.compile(r"^[a-z0-9_]{1,40}$")
+
+
+def _ig_int(lo, hi, multiple=1):
+    def check(key, v):
+        if isinstance(v, bool) or not isinstance(v, int):
+            raise SettingsError(f"imagegen.{key} precisa ser um número inteiro")
+        if not lo <= v <= hi:
+            raise SettingsError(f"imagegen.{key} precisa estar entre {lo} e {hi}")
+        if v % multiple:
+            raise SettingsError(f"imagegen.{key} precisa ser múltiplo de {multiple}")
+        return v
+    return check
+
+
+def _ig_number(lo, hi):
+    def check(key, v):
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v:
+            raise SettingsError(f"imagegen.{key} precisa ser um número")
+        if not lo <= v <= hi:
+            raise SettingsError(f"imagegen.{key} precisa estar entre {lo} e {hi}")
+        return v
+    return check
+
+
+def _ig_bool(key, v):
+    if not isinstance(v, bool):
+        raise SettingsError(f"imagegen.{key} precisa ser true ou false")
+    return v
+
+
+def _ig_checkpoint(key, v):
+    bad = not isinstance(v, str) or (v and (not CKPT_RE.match(v) or v.startswith(("/", "\\"))
+                                            or ".." in re.split(r"[\\/]", v)))
+    if bad:
+        raise SettingsError("imagegen.checkpoint precisa ser o nome de um checkpoint do ComfyUI "
+                            "(ex.: sd_xl_base_1.0.safetensors)")
+    return v
+
+
+def _ig_name(key, v):
+    if not isinstance(v, str) or not NAME_RE.match(v):
+        raise SettingsError(f"imagegen.{key} precisa ser um nome do ComfyUI (letras minúsculas, números e _)")
+    return v
+
+
+IMAGEGEN = {
+    "enabled": (False, _ig_bool),
+    "checkpoint": ("", _ig_checkpoint),
+    "width": (1024, _ig_int(512, 1536, 64)),
+    "height": (1024, _ig_int(512, 1536, 64)),
+    "steps": (25, _ig_int(1, 100)),
+    "cfg": (6.5, _ig_number(1, 30)),
+    "sampler": ("dpmpp_2m", _ig_name),
+    "scheduler": ("karras", _ig_name),
+    "timeout": (300, _ig_int(30, 1800)),
+}
+
+
+def parse_imagegen(value, current: dict) -> dict:
+    """Valida as mudanças em `imagegen` (objeto parcial) e devolve o objeto inteiro, mesclado com o atual."""
+    if not isinstance(value, dict):
+        raise SettingsError("imagegen precisa ser um objeto")
+    unknown = [k for k in value if k not in IMAGEGEN]
+    if unknown:
+        raise SettingsError(f"opção de geração de imagens desconhecida: {', '.join(map(str, unknown))}")
+    return {**current, **{k: IMAGEGEN[k][1](k, v) for k, v in value.items()}}
+
+
+def _imagegen_from_file(value) -> dict:
+    """Do arquivo: o que faltar ou for inválido vale o padrão, chave por chave."""
+    out = {k: d for k, (d, _) in IMAGEGEN.items()}
+    for k, v in (value.items() if isinstance(value, dict) else ()):
+        if k in IMAGEGEN:
+            try:
+                out[k] = IMAGEGEN[k][1](k, v)
+            except SettingsError:
+                pass
+    return out
 
 
 def _sampling_value(key, v):
@@ -86,6 +172,7 @@ class Settings:
             data = {}
         out = {k: data[k] if isinstance(data.get(k), bool) else self.defaults[k] for k in KEYS}
         out["sampling"] = _sampling_from_file(data.get("sampling"))
+        out["imagegen"] = _imagegen_from_file(data.get("imagegen"))
         return out
 
     def get(self) -> dict:
@@ -107,20 +194,29 @@ class Settings:
     def sampling(self) -> dict:
         return self._read()["sampling"]
 
+    @property
+    def imagegen(self) -> dict:
+        return self._read()["imagegen"]
+
     def update(self, changes) -> dict:
         if not isinstance(changes, dict):
             raise SettingsError("corpo inválido (esperava um objeto JSON)")
-        unknown = [k for k in changes if k not in KEYS and k != "sampling"]
+        unknown = [k for k in changes if k not in KEYS and k not in ("sampling", "imagegen")]
         if unknown:
             raise SettingsError(f"configuração desconhecida: {', '.join(map(str, unknown))}")
         changes = dict(changes)
         for k, v in changes.items():
             if k == "sampling":
                 changes[k] = parse_sampling(v)          # substitui o objeto inteiro
+            elif k == "imagegen":
+                parse_imagegen(v, {})                   # valida já (mescla com o gravado abaixo, com a trava)
             elif not isinstance(v, bool):
                 raise SettingsError(f"{k} precisa ser true ou false")
         with self._lock:
-            data = {**self._read(), **changes}
+            current = self._read()
+            if "imagegen" in changes:
+                changes["imagegen"] = parse_imagegen(changes["imagegen"], current["imagegen"])
+            data = {**current, **changes}
             self.path.parent.mkdir(parents=True, exist_ok=True)
             fd, tmp = tempfile.mkstemp(prefix=".settings-", suffix=".tmp", dir=self.path.parent)
             try:

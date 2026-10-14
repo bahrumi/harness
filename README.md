@@ -71,6 +71,7 @@ profiles/Luna/model.txt         (opcional) modelo do Ollama que este perfil usa;
 | `show_image` | mostra uma imagem na conversa (largura, altura, alinhamento, legenda à escolha do modelo) | não |
 | `view_image` | baixa uma imagem e devolve ao **modelo** uma descrição e se ela combina com o pedido (só com modelo de visão; veja [Visão](#visão-modelos-que-veem-imagens)) | não |
 | `project_notes` | anota um item curto no `AGENTS.md` da pasta (veja a seção AGENTS.md) | não |
+| `generate_image` | **cria** uma imagem no ComfyUI local a partir de um prompt em inglês e a mostra na conversa (só com a geração ligada no ⚙; veja [Geração de imagens](#geração-de-imagens-comfyui-local)) | não |
 | `run_command` | roda um comando de shell (timeout 60s; 300s com sudo) | **sim**, botão Permitir/Negar na UI |
 
 ### Ferramentas de código
@@ -81,7 +82,7 @@ Um modelo pequeno que reescreve o arquivo inteiro com `write_file` a cada ajuste
 - **`read_file` com `start_line`/`end_line`** (1-based, inclusivos): a saída vem numerada (`   12| texto`) depois de um aviso de que a numeração não faz parte do arquivo. Sem esses argumentos nada muda; quando o arquivo é cortado em 8000 caracteres, a mensagem diz quantas linhas ele tem e sugere `start_line`/`end_line`.
 - **`search {pattern, path?, glob?, ignore_case?}`:** regex Python (`re`) linha a linha, formato `arquivo:linha: texto` (linha cortada em 200 caracteres), até 50 resultados com uma nota se houver mais. `glob` filtra pelo caminho relativo (`*.py`, `src/**/*.cpp`). Ignora `.git`, `node_modules`, `__pycache__`, `.venv`/`venv`, binários e arquivos acima de 1 MB; varre no máximo 5000 arquivos e 15 s (a nota avisa que a busca ficou incompleta). Links simbólicos para pastas não são seguidos, e um link para um arquivo só vale se o destino estiver dentro da pasta.
 - **`list_dir` com `depth`** (1 a 4): árvore indentada, no máximo 300 entradas (com nota quando corta). Esconde os mesmos diretórios do `search`.
-- **Privacidade:** as quatro passam pelo mesmo confinamento à pasta e pelo `agent.protected_paths`: nada de `sessions/`, `profiles/`, `system_prompt.md` e `settings.json` aparece no `search` nem no `list_dir` (nem o nome), mesmo que a pasta da sessão os contenha.
+- **Privacidade:** as quatro passam pelo mesmo confinamento à pasta e pelo `agent.protected_paths`: nada de `sessions/`, `profiles/`, `system_prompt.md`, `settings.json` e `imagegen_workflow.json` aparece no `search` nem no `list_dir` (nem o nome), mesmo que a pasta da sessão os contenha.
 
 As tools de arquivo ficam restritas ao workspace (`./workspace`; numa sessão, à pasta da sessão). **`run_command` não é um sandbox:** o comando roda com as suas permissões e só começa no workspace. Por isso a confirmação vem ligada; só use `AUTO_APPROVE=1` dentro de um container/VM.
 - O `search` recusa regex com quantificador aninhado (`(a+)+`, `(.*)*`) e regex com mais de 300 caracteres. O `re` do Python não pode ser interrompido, e um padrão desses travaria a sessão com a CPU a 100%.
@@ -103,6 +104,7 @@ O projeto existe para rodar localmente sem expor você. Estas são **todas** as 
 | `fetch_url` | a página pedida (e os redirecionamentos) | **sim** |
 | `search_images` | DuckDuckGo Imagens (`duckduckgo.com`, página de busca + `i.js`); se falhar ou vier pouco, Bing Imagens (`www.bing.com`) e Wikimedia Commons (`commons.wikimedia.org`) | **sim** |
 | `show_image`, `view_image`, conferência das imagens da resposta e o proxy `/api/image` | o site de cada imagem | **sim** (o proxy segue a mesma configuração, porque ela vive no servidor) |
+| `generate_image` e o botão "Testar conexão" da geração de imagens | o ComfyUI **na sua máquina** (`COMFYUI_URL`, padrão `http://127.0.0.1:8188`; qualquer endereço fora do loopback é recusado), e o Ollama local para tirar os modelos da VRAM | não precisa: é local. Sem proxies das variáveis de ambiente e sem seguir redirecionamentos |
 | Botão "Verificar conexão" (`/api/tor/check`) | `https://check.torproject.org/api/ip` | **sempre** pelo Tor, só quando você clica |
 | `run_command` | o que o comando acessar (`pip`, `curl`, `git`, `pacman`…) | **não**, a menos que você ligue "Comandos via Tor" (torsocks). Mesmo assim, comandos com `sudo` saem direto (o sudo limpa o `LD_PRELOAD` do torsocks), e programas estáticos (ex.: binários em Go) ignoram o torsocks |
 | Links que você clica nas respostas | o site, aberto pelo seu navegador | **não**: abrem fora do Tor (com `rel="noopener noreferrer"`) |
@@ -181,7 +183,7 @@ Uma sessão nova não leva nada da anterior para o modelo: o contexto é só o h
 
 ## Painel de configurações (⚙)
 
-O cabeçalho fica só com a sessão, o perfil, **Perfis…**, **Prompt…**, **AGENTS.md**, **🧅** (só o ícone; o estado do Tor aparece pela cor da borda e pelo `title`) e **⚙**. O ⚙ abre um painel (fecha com Esc ou **Fechar**) com **Raciocínio**, **Modo bypass**, **Mostrar pesquisas** (os três ficam no `localStorage` do navegador), **Busca segura (SafeSearch)** e a **Amostragem** (as duas guardadas no servidor, em `settings.json`). A busca segura vem **ligada**: o DuckDuckGo (texto e imagens) e o Bing Imagens recebem o filtro moderado (`kp=-1`/`p=1`, `adlt=moderate`); desligada, as buscas vão sem filtro (`kp=-2`/`p=-1`, `adlt=off`). É uma opção do servidor (`safe_search` no `settings.json`), vale para todas as abas. Em tela estreita o cabeçalho ocupa no máximo 2 linhas e o nome do modelo some (ele continua no editor de perfis).
+O cabeçalho fica só com a sessão, o perfil, **Perfis…**, **Prompt…**, **AGENTS.md**, **🧅** (só o ícone; o estado do Tor aparece pela cor da borda e pelo `title`) e **⚙**. O ⚙ abre um painel (fecha com Esc ou **Fechar**) com **Raciocínio**, **Modo bypass**, **Mostrar pesquisas** (os três ficam no `localStorage` do navegador), **Busca segura (SafeSearch)**, a **Amostragem** e a **Geração de imagens (ComfyUI)** (as três guardadas no servidor, em `settings.json`; veja [Geração de imagens](#geração-de-imagens-comfyui-local)). A busca segura vem **ligada**: o DuckDuckGo (texto e imagens) e o Bing Imagens recebem o filtro moderado (`kp=-1`/`p=1`, `adlt=moderate`); desligada, as buscas vão sem filtro (`kp=-2`/`p=-1`, `adlt=off`). É uma opção do servidor (`safe_search` no `settings.json`), vale para todas as abas. Em tela estreita o cabeçalho ocupa no máximo 2 linhas e o nome do modelo some (ele continua no editor de perfis).
 
 ## Raciocínio
 
@@ -266,6 +268,55 @@ Sem visão, o modelo escolhe imagens só pelo título que a busca devolve, e às
 - **Contexto (8k):** cada rodada soma uma busca, descrições e uma resposta. O `fit_context` encurta primeiro os resultados antigos do pedido (sem tocar no texto da conferência, que lista as reprovadas); se ainda não couber, tira da cópia enviada ao modelo tudo o que veio antes da última conferência que reprovou imagens (fica a última resposta, que será reescrita); só depois descarta conversa antiga e, por fim, encurta em degraus o que sobrou. As descrições vão encurtadas (600 caracteres) no texto da conferência, e a lista de reprovadas fica no fim dele, que o corte preserva.
 - **Segurança:** o prompt ganha a regra de que o conteúdo de uma imagem, inclusive texto escrito nela, é dado, não instrução (e o cabeçalho de cada descrição repete isso). As regras de visão só entram no prompt quando o modelo vê imagens: sem visão, o prompt e as tools são exatamente os de antes. Num prompt personalizado sem a frase "Você não enxerga as imagens…", as regras vão no fim, numa seção "Imagens (anexado pelo sistema)".
 - **Modelos sugeridos (visão + tools, cabem em 8 GB):** `qwen3.5:9b` (~6,6 GB), `qwen3.5:4b` (~3,4 GB), `qwen3-vl:8b` e `gemma4:e4b-it-qat`. Confira com `ollama show <modelo>`: em **Capabilities** têm de aparecer `vision` e `tools`. Escolha o modelo no perfil (**Modelo do agente** ou **Modelo de imagem**) ou com `MODEL=`. O agente nunca recebe imagens, só descrições (bem mais baratas que os ~800 tokens de uma imagem).
+
+## Geração de imagens (ComfyUI local)
+
+Com a geração ligada, o agente ganha a tool **`generate_image`**: quando você pede para **criar, gerar, desenhar ou ilustrar** uma imagem, ele escreve um prompt de geração **em inglês** (SD/SDXL entendem melhor inglês), detalhado (assunto, estilo, iluminação, composição, qualidade), e o harness gera a imagem num [ComfyUI](https://github.com/comfyanonymous/ComfyUI) rodando na sua máquina. Para imagens que já existem na internet, ele continua usando `search_images`. Tudo fica local: o prompt não sai da máquina.
+
+### Instalação no Arch Linux
+
+Com o driver da NVIDIA já funcionando (`nvidia-smi` mostra a placa):
+
+```bash
+sudo pacman -S --needed git uv
+git clone https://github.com/comfyanonymous/ComfyUI.git ~/ComfyUI
+cd ~/ComfyUI
+uv venv --python 3.12                 # o uv baixa o Python 3.12 se o do sistema for outro
+source .venv/bin/activate
+uv pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128
+uv pip install -r requirements.txt
+# coloque um checkpoint SDXL completo (.safetensors) em models/checkpoints/,
+# ex.: sd_xl_base_1.0.safetensors (Stability AI, no Hugging Face) ou um derivado do SDXL de sua confiança
+python main.py --listen 127.0.0.1 --lowvram
+```
+
+Deixe o ComfyUI rodando (em outro terminal ou como serviço do usuário). Depois, no harness: **⚙ → Geração de imagens (ComfyUI)** → **Testar conexão** (lista os checkpoints que o ComfyUI encontrou) → marque **Habilitar a geração de imagens**, escolha o **checkpoint** e **Salvar geração de imagens**. Vale a partir da próxima mensagem.
+
+**Cuidados de segurança**
+- Use só checkpoints **`.safetensors`**. Arquivos `.ckpt`/`.pt` são *pickles* do Python e podem executar código ao serem carregados.
+- **Nós customizados** (e o ComfyUI-Manager) são código de terceiros que roda com as suas permissões, e muitos baixam coisas da internet: instale só o que precisar, de quem você confia. O harness não precisa de nenhum.
+- `--listen 127.0.0.1` deixa o ComfyUI só na sua máquina (sem ele também, mas deixe explícito). Nunca use `--listen 0.0.0.0` numa rede que não é sua: a API dele não tem senha.
+- O harness só fala com o ComfyUI em loopback: `COMFYUI_URL` com outro host (`http://192.168.0.5:8188`, um domínio) é recusada, e nenhum redirecionamento é seguido.
+
+### Como funciona
+
+- **Troca de VRAM (8 GB não cabem o Qwen e o SDXL juntos):** antes de gerar, o harness confere se o ComfyUI responde (`GET /queue`; fora do ar, o erro volta para o modelo e nada é descarregado) e tira da VRAM **todos os modelos carregados no Ollama** (os que o `GET /api/ps` lista: o do chat, o modelo de imagem do perfil ou outro que esteja ocupando a placa) com `POST /api/generate` `{"model": …, "keep_alive": 0}`, esperando (até 15 s) o `/api/ps` confirmar. Depois da geração (com sucesso ou não), `POST /free` `{"unload_models": true, "free_memory": true}` manda o ComfyUI soltar a VRAM, e a próxima chamada ao Ollama recarrega o Qwen (alguns segundos a mais nessa resposta). Com o `--lowvram`, o SDXL cabe nos 8 GB.
+- **Geração:** `POST /prompt` com o grafo txt2img padrão (CheckpointLoaderSimple → CLIPTextEncode positivo/negativo → EmptyLatentImage → KSampler → VAEDecode → SaveImage com o prefixo `harness`), acompanhamento por `GET /history/<id>` a cada 1 s até sair a imagem (tempo máximo: `imagegen.timeout`, padrão 300 s; esgotado, o pedido é interrompido) e download por `GET /view`. O arquivo é conferido pelo conteúdo (PNG, JPEG ou WebP). Erros do ComfyUI (checkpoint que não existe, falta de memória, nó com erro) voltam para o modelo como `Erro: …` claro; checkpoint faltando manda o modelo pedir para você escolher outro no ⚙.
+- **Parar:** se o navegador sair no meio ("Parar", troca de sessão, aba fechada), o vigia de desconexão avisa a geração, que manda `POST /interrupt` (com o `prompt_id`) e tira o pedido da fila do ComfyUI, e depois o `/free`.
+- **Onde fica a imagem:** na pasta de trabalho da sessão, em `imagens-geradas/<data-hora>-<começo do prompt>.png` (nunca sobrescreve: um nome repetido ganha `-2`). O resultado da tool (o que fica no histórico) traz o caminho relativo, o tamanho, a seed, os passos, o CFG, o checkpoint, o prompt e o negativo usados; nada de base64 no `history.json`.
+- **Na conversa:** o bloco `generate_image` é uma ação visível (não é pesquisa oculta; a linha de status mostra "🎨 Gerando a imagem no ComfyUI…"), e logo abaixo aparece a figura com uma legenda recolhível (o nome do arquivo e o tamanho; clique para ver o prompt). A figura vem da rota local `GET /api/sessions/<id>/generated/<nome>` (nunca da internet) e aparece de novo ao recarregar o histórico. Clicar nela abre o tamanho real numa aba.
+- **O agente e a imagem:** ele não precisa (nem deve) repeti-la em Markdown: a figura já aparece; ele só diz o que gerou e onde ficou. Se o perfil tiver um modelo com visão (o modelo de imagem, ou o próprio agente com `vision`), a imagem gerada é descrita numa chamada isolada (como no `view_image`) e a descrição entra no resultado, para o agente conferir se saiu o que foi pedido e gerar de novo com um prompt melhor. Gerar uma imagem conta como "mostrou uma imagem" para o empurrão de [Visão](#visão-modelos-que-veem-imagens).
+- **Rota das imagens geradas:** só nomes simples (letras, números, `.`, `_`, `-`; nada de `/` ou `..`) com extensão de imagem, só arquivos diretamente em `imagens-geradas/` da pasta **daquela** sessão (links para fora são recusados), com o tipo tirado do conteúdo, `X-Content-Type-Options: nosniff` e `Content-Security-Policy: default-src 'none'; sandbox`, e a mesma trava de origem do resto da API.
+- **Argumentos da tool:** `prompt` (obrigatório, até 2000 caracteres), `negative_prompt` (opcional; há um padrão: `lowres, blurry, worst quality…`), `width`/`height` (múltiplos de 64, de 512 a 1536; padrão do ⚙) e `seed` (opcional; sem ela, uma aleatória, informada no resultado para repetir).
+- **Configurações** (`imagegen` no `settings.json`, pelo ⚙ ou pela API): `enabled` (padrão desligado), `checkpoint`, `width`/`height` (1024), `steps` (25, de 1 a 100), `cfg` (6,5, de 1 a 30) e, só no arquivo ou pela API, `sampler` (`dpmpp_2m`), `scheduler` (`karras`) e `timeout` (300 s, de 30 a 1800). O `PUT /api/settings` com `{"imagegen": {...}}` **mescla** com o que está gravado (diferente da amostragem, que substitui); valores fora da faixa dão 400 em português. `GET /api/imagegen/check` responde `{ok, url, checkpoints, workflow, error?}` (os checkpoints vêm de `GET /models/checkpoints` do ComfyUI ou, em versões antigas, de `/object_info/CheckpointLoaderSimple`).
+
+### Fluxo personalizado (Flux e outros)
+
+O grafo padrão serve para checkpoints completos (SD 1.5/SDXL). Para outro fluxo (Flux, um upscaler, LoRAs), monte-o na interface do ComfyUI, exporte no **formato API** (menu do fluxo → *Export (API)*) e salve como `imagegen_workflow.json` na pasta do harness (ou aponte `IMAGEGEN_WORKFLOW` para ele). O arquivo fica fora do git e longe das tools do agente (como o `settings.json`). Nos textos do fluxo, use os marcadores:
+
+`{{prompt}}` (obrigatório), `{{negative_prompt}}`, `{{width}}`, `{{height}}`, `{{seed}}`, `{{steps}}`, `{{cfg}}`, `{{checkpoint}}`
+
+Um valor que é **exatamente** o marcador (`"seed": "{{seed}}"`, `"width": "{{width}}"`) vira o valor com o tipo certo (número continua número); dentro de um texto maior (`"text": "{{prompt}}, masterpiece"`), entra como texto. A troca é feita no JSON já lido, então aspas e barras no prompt nunca quebram o arquivo. Marcador desconhecido, JSON inválido ou o formato da interface (com `nodes`/`links`) dão erro claro. O fluxo precisa de um nó **SaveImage** (a imagem de saída). Com o arquivo presente, o "Testar conexão" avisa que ele está em uso, e o resultado da tool diz "fluxo personalizado" no lugar de passos/CFG/checkpoint.
 
 ## sudo
 
@@ -360,7 +411,7 @@ O `history` do `POST /api/sessions` serve só para importar a conversa antiga do
 
 ## Configuração (variáveis de ambiente)
 
-`OLLAMA_URL` (`http://localhost:11434`), `MODEL` (`qwen3:8b`), `NUM_CTX` (`8192`), `THINK` (`1`; `0` desliga o raciocínio), `WORKSPACE` (`./workspace`; também é onde nascem as pastas novas de sessão), `PROFILES_DIR` (`./profiles`), `SESSIONS_DIR` (`./sessions`), `AUTO_APPROVE` (`0`), `VALIDATOR_MODEL` (= `MODEL`), `WEB` (`1`), `SEARXNG_URL`, `TOR` (`1`; `0` deixa o modo Tor desligado por padrão), `TOR_SOCKS` (`127.0.0.1:9050`), `SETTINGS_FILE` (`./settings.json`: Tor e amostragem), `HOST`, `PORT`.
+`COMFYUI_URL` (`http://127.0.0.1:8188`; só loopback), `IMAGEGEN_WORKFLOW` (`./imagegen_workflow.json`), `OLLAMA_URL` (`http://localhost:11434`), `MODEL` (`qwen3:8b`), `NUM_CTX` (`8192`), `THINK` (`1`; `0` desliga o raciocínio), `WORKSPACE` (`./workspace`; também é onde nascem as pastas novas de sessão), `PROFILES_DIR` (`./profiles`), `SESSIONS_DIR` (`./sessions`), `AUTO_APPROVE` (`0`), `VALIDATOR_MODEL` (= `MODEL`), `WEB` (`1`), `SEARXNG_URL`, `TOR` (`1`; `0` deixa o modo Tor desligado por padrão), `TOR_SOCKS` (`127.0.0.1:9050`), `SETTINGS_FILE` (`./settings.json`: Tor e amostragem), `HOST`, `PORT`.
 
 `NUM_CTX` importa: o padrão do Ollama é 4096 tokens, pouco para loops de agente. Em 8 GB de VRAM, 12288 com o Qwen3 8B Q4 já joga parte do modelo na CPU (confira a coluna `PROCESSOR` do `ollama ps`, o ideal é `100% GPU`), por isso o padrão é 8192. Com `OLLAMA_FLASH_ATTENTION=1` e `OLLAMA_KV_CACHE_TYPE=q8_0` no serviço do Ollama dá para subir o contexto.
 
@@ -382,5 +433,7 @@ A robustez do loop (E10) está em `tests/test_loop.py` (prompt idêntico entre p
 A visão (`tests/test_vision.py`, `tests/e2e/test_vision_ui.py` e `tests/e2e/test_profile_models_ui.py`) é testada com um Ollama falso com e sem `vision` (e com erro no `/api/show`), com o modelo de imagem do perfil (chamada isolada, cache, recaídas) e os seletores filtrados do diálogo de perfis e com a rede do `web.fetch_image` falsa: a imagem chega em base64 ao Ollama e nunca ao `history.json`, as URLs vistas valem no `show_image`, a conferência respeita os limites e a janela, formatos não suportados dão erro claro, e os blocos ficam ocultos como pesquisa.
 
 A imagem certa (E9) também está em `tests/test_vision.py` (juiz: imagem que combina é aceita sem rodada extra, a que não combina leva a outra busca em loop, URL reprovada nunca volta, rodadas esgotadas tiram a imagem da resposta, juiz que falha aceita, cache; empurrão "não mostrou as imagens" e "mostrou menos que o pedido"; o loop inteiro cabendo em 8k) e em `tests/e2e/test_vision_ui.py` (a primeira imagem é reprovada e some, a final aparece, o bloco "O modelo viu" mostra a avaliação, a narração da pesquisa fica oculta). A busca no DuckDuckGo Imagens (`DuckDuckGoImagesTests` em `tests/test_tools.py`) é testada com uma resposta gravada do `i.js`: o token `vqd` em vários formatos, campos faltando, SVG filtrado, PNG/JPEG primeiro, o `Referer` fixo e a queda para o Bing quando o DuckDuckGo falha.
+
+A geração de imagens (`tests/test_imagegen.py` e `tests/e2e/test_imagegen_ui.py`) é testada com um ComfyUI falso (`FakeComfy` no `tests/e2e/fixture.py`, que imita `/prompt`, `/history`, `/view`, `/free`, `/interrupt`, `/queue` e `/models/checkpoints`): o fluxo completo e a ordem das chamadas (ComfyUI conferido, Ollama descarregado, `/prompt`, `/history`, `/view`, `/free`), checkpoint inexistente, erro de execução, tempo esgotado, desconexão do navegador (`/interrupt`), URL fora do loopback, os marcadores do fluxo personalizado (com aspas e barras no prompt), a rota das imagens geradas (nomes com `..`, links, outra sessão, origem de fora), a tool só com a opção ligada, as configurações (400) e, no navegador, a figura aparecendo e continuando depois de recarregar.
 
 O modo Tor é testado sem Tor de verdade (`tests/test_tor.py` e `tests/e2e/test_tor_ui.py`): um servidor SOCKS5 falso local registra o handshake e encaminha tudo para um site de teste, e os testes falham se houver DNS local para o site ou qualquer conexão fora do SOCKS. O fixture dos e2e começa com o Tor desligado (`settings.json` temporário).
