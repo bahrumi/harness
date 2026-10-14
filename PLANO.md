@@ -11,7 +11,7 @@ Status: ✅ feito · 🔄 em andamento · ⏳ pendente
 | T | Internet via Tor + auditoria de privacidade | ✅ |
 | E3 | Sessões na interface (barra lateral) | ✅ |
 | E4 | AGENTS.md (memória do projeto, por pasta) | ✅ |
-| E5 | Ferramentas de código (`edit_file`, `search`, leitura por linhas) | ⏳ |
+| E5 | Ferramentas de código (`edit_file`, `search`, leitura por linhas) | ✅ |
 | E6 | Qualidade do texto (amostragem, eco de marcas, repetição, remover o corretor) + vigia de desconexão | ⏳ |
 | E7 | Painel de configurações (cabeçalho limpo) | ⏳ |
 | E8 | Sandbox com Docker para `run_command` (opcional) | ⏳ |
@@ -187,6 +187,14 @@ Status: ✅ feito · 🔄 em andamento · ⏳ pendente
 - **`search(pattern, path?, glob?)`**: regex Python nos arquivos da pasta, no formato `arquivo:linha: texto`, com até 50 resultados e ignorando `.git`, `node_modules` e binários.
 - **`list_dir`** com `depth` opcional.
 - O prompt padrão passa a orientar: ler, depois `edit_file`; `write_file` só para arquivo novo.
+
+**Como ficou (decisões além do texto acima):**
+- Tudo vive em `agent.py` (`_edit_file`, `_read_file`, `_search`, `_list_dir`). O teste de caminho permitido virou `_allowed`, usado pelo `_safe_path` e também para filtrar cada arquivo e pasta visitados no `search`/`list_dir` (resolvendo links), sem enfraquecer o confinamento nem o `protected_paths`.
+- `list_dir` passou a esconder sempre os diretórios ignorados (`.git`, etc.) e os protegidos, também com `depth` 1; listar um deles explicitamente (`path="node_modules"`) continua funcionando, menos os protegidos.
+- `search` não entra em links simbólicos para pastas (mesmo os que ficam dentro da pasta); links para arquivos valem se o destino for permitido. `glob` casa com o caminho relativo à pasta da sessão ou, sem `/`, com o nome do arquivo. O regex não tem como ser interrompido no meio de uma linha: cada linha é limitada a 2000 caracteres antes de casar, mas um padrão patológico ainda pode demorar.
+- `edit_file` casa `\n` do modelo com `\r\n` do arquivo quando `old` não tem `\r`; arquivo que não é UTF-8 é recusado em vez de editado.
+- `search` entra em `TEXT_CALL_TOOLS` (leitura pura, com as mesmas travas do `read_file`, que já estava lá); `edit_file` nunca.
+- As descrições das tools e a regra do prompt foram enxutas de propósito: o contexto é de 8k tokens e as tools novas já custam cerca de 700 tokens por pedido.
 
 ## E6. Qualidade do texto
 

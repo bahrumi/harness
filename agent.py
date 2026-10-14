@@ -1,6 +1,8 @@
 """Loop de agente: chama o modelo, executa as tools pedidas e repete até a resposta final."""
 import contextvars
 import datetime
+import difflib
+import fnmatch
 import functools
 import getpass
 import json
@@ -10,6 +12,8 @@ import re
 import shlex
 import shutil
 import subprocess
+import tempfile
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -22,15 +26,31 @@ MAX_OUTPUT = 8000
 
 TOOLS = [
     {"type": "function", "function": {
-        "name": "list_dir", "description": "Lista arquivos e pastas de um diretório do workspace.",
+        "name": "list_dir", "description": "Lista arquivos e pastas do workspace (depth > 1: árvore).",
         "parameters": {"type": "object", "properties": {
-            "path": {"type": "string", "description": "Caminho relativo ao workspace (padrão: '.')"}}}}},
+            "path": {"type": "string", "description": "Caminho relativo ao workspace (padrão: '.')"},
+            "depth": {"type": "integer", "description": "Níveis (1 a 4; padrão 1)"}}}}},
     {"type": "function", "function": {
-        "name": "read_file", "description": "Lê um arquivo de texto do workspace.",
+        "name": "read_file", "description": "Lê um arquivo de texto; com start_line/end_line lê só um trecho (numerado).",
         "parameters": {"type": "object", "required": ["path"], "properties": {
-            "path": {"type": "string", "description": "Caminho relativo ao workspace"}}}}},
+            "path": {"type": "string", "description": "Caminho relativo ao workspace"},
+            "start_line": {"type": "integer", "description": "Primeira linha (1-based)"},
+            "end_line": {"type": "integer", "description": "Última linha (inclusive)"}}}}},
     {"type": "function", "function": {
-        "name": "write_file", "description": "Cria ou sobrescreve um arquivo de texto no workspace.",
+        "name": "search", "description": "Busca uma regex nos arquivos do workspace: 'arquivo:linha: texto' (até 50).",
+        "parameters": {"type": "object", "required": ["pattern"], "properties": {
+            "pattern": {"type": "string", "description": "Expressão regular"},
+            "path": {"type": "string", "description": "Subpasta ou arquivo (padrão: tudo)"},
+            "glob": {"type": "string", "description": "Filtro, ex.: *.py"},
+            "ignore_case": {"type": "boolean", "description": "Ignorar maiúsculas"}}}}},
+    {"type": "function", "function": {
+        "name": "edit_file", "description": "Troca um trecho de um arquivo existente. 'old' tem de aparecer exatamente uma vez.",
+        "parameters": {"type": "object", "required": ["path", "old", "new"], "properties": {
+            "path": {"type": "string", "description": "Caminho relativo ao workspace"},
+            "old": {"type": "string", "description": "Trecho atual, exato e único"},
+            "new": {"type": "string", "description": "Novo trecho (vazio apaga)"}}}}},
+    {"type": "function", "function": {
+        "name": "write_file", "description": "Cria um arquivo novo ou o reescreve por inteiro. Para alterar um existente, use edit_file.",
         "parameters": {"type": "object", "required": ["path", "content"], "properties": {
             "path": {"type": "string", "description": "Caminho relativo ao workspace"},
             "content": {"type": "string", "description": "Conteúdo completo do arquivo"}}}}},
@@ -98,14 +118,23 @@ protected_paths = lambda: []
 torsocks_proxy = lambda: None
 
 
+def _allowed(workspace: Path, p: Path) -> bool:
+    """p (já resolvido) está dentro da pasta e fora dos dados privados do harness?"""
+    if p != workspace and workspace not in p.parents:
+        return False
+    for prot in protected_paths():
+        prot = Path(prot).resolve()
+        if p == prot or prot in p.parents:
+            return False
+    return True
+
+
 def _safe_path(workspace: Path, rel: str) -> Path:
     p = (workspace / (rel or ".")).resolve()
     if p != workspace and workspace not in p.parents:
         raise ToolError(f"caminho fora do workspace: {rel}")
-    for prot in protected_paths():
-        prot = Path(prot).resolve()
-        if p == prot or prot in p.parents:
-            raise ToolError(f"{rel} é um dado privado do harness (sessões, perfis ou prompt) e as ferramentas não podem acessá-lo")
+    if not _allowed(workspace, p):
+        raise ToolError(f"{rel} é um dado privado do harness (sessões, perfis ou prompt) e as ferramentas não podem acessá-lo")
     return p
 
 
@@ -121,13 +150,16 @@ def run_tool(workspace: Path, name: str, args: dict, sudo_password=None) -> str:
             d = _safe_path(workspace, args.get("path", "."))
             if not d.is_dir():
                 raise ToolError(f"não é um diretório: {args.get('path', '.')}")
-            items = sorted(d.iterdir(), key=lambda p: (p.is_file(), p.name))
-            return "\n".join(p.name + ("/" if p.is_dir() else "") for p in items) or "(vazio)"
+            return _list_dir(workspace, d, _int_arg(args, "depth", 1, 1, MAX_DEPTH))
         if name == "read_file":
             f = _safe_path(workspace, args["path"])
             if not f.is_file():
                 raise ToolError(f"arquivo não encontrado: {args['path']}")
-            return _truncate(f.read_text(errors="replace"))
+            return _read_file(f, args["path"], args.get("start_line"), args.get("end_line"))
+        if name == "search":
+            return _search(workspace, args["pattern"], args.get("path"), args.get("glob"), args.get("ignore_case"))
+        if name == "edit_file":
+            return _edit_file(workspace, args["path"], args["old"], args["new"])
         if name == "write_file":
             f = _safe_path(workspace, args["path"])
             f.parent.mkdir(parents=True, exist_ok=True)
@@ -159,6 +191,259 @@ def run_tool(workspace: Path, name: str, args: dict, sudo_password=None) -> str:
         return "Erro: argumentos inválidos"
     except OSError as e:
         return f"Erro: {e}"
+
+
+MAX_DEPTH = 4
+MAX_LIST_ENTRIES = 300
+MAX_SEARCH_RESULTS = 50
+MAX_SEARCH_FILES = 5000
+MAX_SEARCH_FILE_SIZE = 1_000_000
+SEARCH_SECONDS = 15
+LINE_CUT = 200
+IGNORED_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv"}
+BINARY_SNIFF = 8192
+NUMBERED_RE = re.compile(r"^\s*\d+\| ")
+
+
+def _int_arg(args: dict, key: str, default, lo: int, hi: int = None):
+    v = args.get(key)
+    if v is None or v == "":
+        return default
+    if isinstance(v, bool):
+        raise ToolError(f"{key} tem de ser um número inteiro")
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        raise ToolError(f"{key} tem de ser um número inteiro")
+    if n < lo or (hi is not None and n > hi):
+        raise ToolError(f"{key} tem de estar entre {lo} e {hi}" if hi is not None else f"{key} tem de ser pelo menos {lo}")
+    return n
+
+
+def _cut(line: str, n: int = LINE_CUT) -> str:
+    return line if len(line) <= n else line[:n] + "…"
+
+
+def _split_lines(text: str):
+    """Linhas como o editor numera: separadas só por \\n, sem a linha vazia depois do \\n final."""
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+def _visible(workspace: Path, entry: Path) -> bool:
+    """A entrada (seguindo links) está dentro da pasta e fora dos dados privados? Nunca vaza nem o nome de um protegido."""
+    try:
+        return _allowed(workspace, entry.resolve())
+    except (OSError, RuntimeError):
+        return False
+
+
+def _list_dir(workspace: Path, d: Path, depth: int) -> str:
+    out, state = [], {"more": False}
+
+    def walk(cur: Path, level: int):
+        try:
+            items = sorted(cur.iterdir(), key=lambda p: (not p.is_dir(), p.name))
+        except OSError:
+            return
+        for p in items:
+            if p.name in IGNORED_DIRS and p.is_dir() or not _visible(workspace, p):
+                continue
+            if len(out) >= MAX_LIST_ENTRIES:
+                state["more"] = True
+                return
+            is_dir = p.is_dir()
+            out.append("  " * level + p.name + ("/" if is_dir else ""))
+            if is_dir and level + 1 < depth and not p.is_symlink():
+                walk(p, level + 1)
+                if state["more"]:
+                    return
+
+    walk(d, 0)
+    if not out:
+        return "(vazio)"
+    if state["more"]:
+        out.append(f"… [lista cortada em {MAX_LIST_ENTRIES} entradas: liste uma subpasta ou use search]")
+    return "\n".join(out)
+
+
+def _read_file(f: Path, rel: str, start, end) -> str:
+    text = f.read_text(errors="replace")
+    if start is None and end is None:
+        if len(text) <= MAX_OUTPUT:
+            return text
+        total = len(_split_lines(text))
+        return (text[:MAX_OUTPUT] + f"\n… [{len(text) - MAX_OUTPUT} caracteres cortados. O arquivo tem {total} linhas: "
+                "leia o resto com read_file usando start_line e end_line, ou ache o que precisa com search]")
+    lines = _split_lines(text)
+    total = len(lines)
+    first = _int_arg({"start_line": start}, "start_line", 1, 1)
+    last = _int_arg({"end_line": end}, "end_line", total, 1)
+    if last < first:
+        raise ToolError(f"intervalo inválido: end_line ({last}) é menor que start_line ({first})")
+    if first > total:
+        raise ToolError(f"start_line ({first}) passa do fim: {rel} tem {total} linhas")
+    last = min(last, total)
+    body, size, shown = [], 0, first - 1
+    for n in range(first, last + 1):
+        row = f"{n:>5}| {lines[n - 1].rstrip(chr(13))}"
+        if body and size + len(row) + 1 > MAX_OUTPUT:
+            break
+        body.append(row)
+        size += len(row) + 1
+        shown = n
+    head = (f"[Linhas {first}–{shown} de {total} de {rel}. A numeração \"N| \" não faz parte do arquivo: "
+            "não a copie para edit_file.]")
+    tail = f"\n… [saída cortada: continue com start_line={shown + 1}]" if shown < last else ""
+    return head + "\n" + "\n".join(body) + tail
+
+
+def _glob_match(rel: str, name: str, glob: str) -> bool:
+    cands = [glob]
+    if "**/" in glob:
+        cands.append(glob.replace("**/", ""))     # "src/**/*.c" também vale para "src/a.c"
+    for g in cands:
+        if fnmatch.fnmatchcase(rel, g) or ("/" not in g and fnmatch.fnmatchcase(name, g)):
+            return True
+    return False
+
+
+def _search(workspace: Path, pattern, path, glob, ignore_case) -> str:
+    if not isinstance(pattern, str) or not pattern:
+        raise ToolError("pattern não pode ser vazio")
+    if glob is not None and not isinstance(glob, str):
+        raise ToolError("glob tem de ser um texto")
+    try:
+        rx = re.compile(pattern, re.I if ignore_case in (True, "true", "True", 1) else 0)
+    except re.error as e:
+        raise ToolError(f"expressão regular inválida ({e})")
+    root = _safe_path(workspace, path or ".")
+    if not root.exists():
+        raise ToolError(f"caminho não encontrado: {path}")
+
+    def files():
+        if root.is_file():
+            yield root
+            return
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            cur = Path(dirpath)
+            dirnames[:] = sorted(n for n in dirnames if n not in IGNORED_DIRS and _visible(workspace, cur / n)
+                                 and not (cur / n).is_symlink())
+            for n in sorted(filenames):
+                yield cur / n
+
+    results, scanned, limit_hit, started = [], 0, None, time.monotonic()
+    for fp in files():
+        if not _visible(workspace, fp):         # link para fora da pasta ou arquivo protegido
+            continue
+        rel = fp.resolve().relative_to(workspace).as_posix()
+        if glob and not _glob_match(rel, fp.name, glob):
+            continue
+        if scanned >= MAX_SEARCH_FILES:
+            limit_hit = f"parei após {MAX_SEARCH_FILES} arquivos"
+            break
+        if time.monotonic() - started > SEARCH_SECONDS:
+            limit_hit = f"parei após {SEARCH_SECONDS}s"
+            break
+        try:
+            if fp.stat().st_size > MAX_SEARCH_FILE_SIZE:
+                continue
+            data = fp.read_bytes()
+        except OSError:
+            continue
+        if b"\x00" in data[:BINARY_SNIFF]:
+            continue
+        scanned += 1
+        for n, line in enumerate(_split_lines(data.decode("utf-8", errors="replace")), 1):
+            if rx.search(line[:2000]):
+                results.append(f"{rel}:{n}: {_cut(line.rstrip())}")
+                if len(results) > MAX_SEARCH_RESULTS:
+                    break
+        if len(results) > MAX_SEARCH_RESULTS:
+            break
+    notes = []
+    if len(results) > MAX_SEARCH_RESULTS:
+        results = results[:MAX_SEARCH_RESULTS]
+        notes.append(f"… [mais resultados além dos {MAX_SEARCH_RESULTS} mostrados: refine o padrão, o path ou o glob]")
+    if limit_hit:
+        notes.append(f"… [busca incompleta: {limit_hit}; restrinja com path ou glob]")
+    if not results:
+        return "Nenhum resultado." + (" " + notes[0] if notes else "")
+    return "\n".join(results + notes)
+
+
+def _edit_file(workspace: Path, rel: str, old, new) -> str:
+    if not isinstance(old, str) or not isinstance(new, str):
+        raise ToolError("old e new têm de ser texto")
+    f = _safe_path(workspace, rel)
+    if not f.is_file():
+        raise ToolError(f"arquivo não encontrado: {rel} (para criar um arquivo novo, use write_file)")
+    if old == "":
+        raise ToolError("old não pode ser vazio (para criar um arquivo novo, use write_file)")
+    if old == new:
+        raise ToolError("old e new são iguais: nada a alterar")
+    data = f.read_bytes()
+    if b"\x00" in data[:BINARY_SNIFF]:
+        raise ToolError(f"{rel} parece ser um arquivo binário; edit_file só edita texto")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ToolError(f"{rel} não está em UTF-8; edit_file não consegue editá-lo sem estragá-lo")
+    if "\r\n" in text and "\r" not in old:        # o modelo escreve \n; o arquivo usa \r\n
+        old, new = old.replace("\n", "\r\n"), new.replace("\r\n", "\n").replace("\n", "\r\n")
+    count = text.count(old)
+    if count == 0:
+        raise ToolError(_not_found(rel, text, old))
+    if count > 1:
+        where, i = [], -1
+        for _ in range(min(count, 8)):
+            i = text.find(old, i + 1)
+            where.append(str(text.count("\n", 0, i) + 1))
+        more = f" (e mais {count - 8})" if count > 8 else ""
+        raise ToolError(f"o trecho aparece {count} vezes em {rel}: inclua mais linhas ao redor para ele ficar único. "
+                        f"Linhas onde aparece: {', '.join(where)}{more}.")
+    i = text.find(old)
+    start_line = text.count("\n", 0, i) + 1
+    out = (text[:i] + new + text[i + len(old):]).encode("utf-8")
+    fd, tmp = tempfile.mkstemp(prefix=".edit-", dir=f.parent)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(out)
+        shutil.copymode(f, tmp)
+        os.replace(tmp, f)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    if new == "":
+        return f"Editado {rel}: trecho removido na linha {start_line}"
+    n = len(new.split("\n")) - (1 if new.endswith("\n") else 0)
+    return f"Editado {rel}: linhas {start_line}–{start_line + max(n, 1) - 1}"
+
+
+def _not_found(rel: str, text: str, old: str) -> str:
+    msg = f"trecho não encontrado em {rel}."
+    target = next((ln.strip() for ln in old.splitlines() if ln.strip()), "")
+    if all(NUMBERED_RE.match(ln) for ln in old.splitlines() if ln.strip()) and target:
+        msg += " O trecho parece ter a numeração \"N| \" do read_file: ela não faz parte do arquivo, tire-a."
+    lines = _split_lines(text)[:20000]
+    by_text = {}
+    for n, ln in enumerate(lines, 1):
+        if ln.strip():
+            by_text.setdefault(ln.strip(), []).append(n)
+    close = difflib.get_close_matches(target, list(by_text), n=3, cutoff=0.4) if target else []
+    if close:
+        msg += f"\nLinhas mais parecidas com a primeira linha de old ({_cut(target, 80)!r}):"
+        for c in close:
+            msg += f"\n{by_text[c][0]:>5}| {_cut(lines[by_text[c][0] - 1].rstrip(chr(13)))}"
+        msg += "\nO trecho tem de ser idêntico ao arquivo (espaços e indentação inclusive). Use read_file com start_line/end_line para ver o trecho atual."
+    else:
+        msg += " Nenhuma linha parecida. Use read_file com start_line/end_line (ou search) para ver o trecho atual."
+    return msg
 
 
 TORSOCKS_MISSING = ("Erro: 'comandos via Tor' está ligado, mas o torsocks não está instalado; nada foi executado. "
@@ -206,8 +491,8 @@ def _run_command(workspace: Path, command: str, sudo_password) -> str:
 
 # Modelos pequenos às vezes escrevem a chamada como texto (<image>{...}</image>, <tool_call>{...}</tool_call>)
 # em vez de usar o mecanismo de tool call. Só aceitamos isso para tools de leitura/exibição: nunca run_command
-# nem write_file, para que um texto vindo de uma página da web não consiga disparar uma ação perigosa.
-TEXT_CALL_TOOLS = WEB_TOOLS | {"list_dir", "read_file"}
+# nem write_file/edit_file, para que um texto vindo de uma página da web não consiga disparar uma ação perigosa.
+TEXT_CALL_TOOLS = WEB_TOOLS | {"list_dir", "read_file", "search"}
 TEXT_CALL_RE = re.compile(r"<(tool_call)>\s*(.*?)\s*</\1>", re.S)
 
 
@@ -394,6 +679,7 @@ Como trabalhar:
 - Faça você mesmo. Nunca devolva uma lista de comandos para o usuário rodar: rode-os com run_command.
 - Use as ferramentas pelo mecanismo de tool call; nunca escreva uma chamada como texto (`<image>`, `<tool_call>`, JSON solto): texto não executa nada.
 - Chame UMA ferramenta por vez e leia o resultado antes da próxima: nunca emita compilar + executar na mesma resposta, nem encadeie com `;`. Programas compilados seguem este fluxo: escrever o código → compilar → se der erro, ler as mensagens, corrigir o arquivo e compilar de novo → só com a compilação bem-sucedida (exit 0) executar/testar.
+- Para alterar um arquivo que existe: ache o trecho (search) e leia só ele (read_file com start_line/end_line), depois use edit_file com um `old` exato e único, sem a numeração "N| ". write_file só para arquivo novo ou reescrita total pedida.
 - Os resultados das ferramentas são de ações que VOCÊ executou, não do usuário. Se algo falhou, o erro é do comando que você escreveu: leia, corrija e rode de novo. Nunca diga que o usuário errou o comando e nunca devolva comandos para ele rodar.
 - Se um comando falhar, leia o erro, descubra a causa e tente de novo com a correção. Só pare quando a tarefa estiver concluída e verificada, ou quando realmente precisar de algo que só o usuário pode dar.
 - Para instalar algo, use o gerenciador de pacotes acima, sem prompts interativos. Comandos com sudo são permitidos: o usuário digita a senha na interface ao aprovar; nunca peça a senha no chat.

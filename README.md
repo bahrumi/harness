@@ -58,15 +58,27 @@ profiles/Luna/model.txt         (opcional) modelo do Ollama que este perfil usa;
 
 | tool | o que faz | confirmação |
 |---|---|---|
-| `list_dir` | lista uma pasta do workspace | não |
-| `read_file` | lê um arquivo do workspace | não |
-| `write_file` | cria/sobrescreve um arquivo no workspace | não |
+| `list_dir` | lista uma pasta do workspace; com `depth` (até 4) mostra a árvore | não |
+| `read_file` | lê um arquivo do workspace; com `start_line`/`end_line` lê só um trecho, numerado | não |
+| `search` | busca uma regex nos arquivos da pasta (`arquivo:linha: texto`) | não |
+| `edit_file` | troca um trecho exato e único de um arquivo que já existe | não |
+| `write_file` | cria/sobrescreve um arquivo no workspace (para arquivo novo) | não |
 | `web_search` | busca na internet (DuckDuckGo, ou SearXNG com `SEARXNG_URL`) | não |
 | `fetch_url` | baixa uma página http(s) e devolve o texto | não |
 | `search_images` | busca imagens na web aberta e no Wikimedia Commons | não |
 | `show_image` | mostra uma imagem na conversa (largura, altura, alinhamento, legenda à escolha do modelo) | não |
 | `project_notes` | anota um item curto no `AGENTS.md` da pasta (veja a seção AGENTS.md) | não |
 | `run_command` | roda um comando de shell (timeout 60s; 300s com sudo) | **sim**, botão Permitir/Negar na UI |
+
+### Ferramentas de código
+
+Um modelo pequeno que reescreve o arquivo inteiro com `write_file` a cada ajuste erra: esquece trechos, muda o que não devia e gasta o contexto. Por isso há ferramentas como as do Claude Code, e o prompt manda usá-las: achar com `search`, ler só o trecho, alterar com `edit_file`. `write_file` fica para arquivo novo ou reescrita total pedida.
+
+- **`edit_file {path, old, new}`:** troca exata de UM trecho. `old` tem de aparecer exatamente uma vez. Se não aparecer, o erro (`Erro: trecho não encontrado em <path>.`) traz até 3 linhas parecidas com a primeira linha de `old`, com o número da linha (e avisa se `old` parece ter a numeração do `read_file`). Se aparecer N vezes, o erro cita as linhas e pede mais linhas ao redor. `old` vazio, `old == new`, arquivo inexistente, binário ou fora de UTF-8 dão erro. O resto do arquivo fica byte a byte igual (finais `\r\n` e falta de `\n` final inclusive; um `old` com `\n` casa em arquivo `\r\n`), a escrita é atômica (arquivo temporário + `os.replace`, mantendo as permissões) e a resposta é curta: `Editado a.cpp: linhas 12–15`. Não pede aprovação, como `write_file`.
+- **`read_file` com `start_line`/`end_line`** (1-based, inclusivos): a saída vem numerada (`   12| texto`) depois de um aviso de que a numeração não faz parte do arquivo. Sem esses argumentos nada muda; quando o arquivo é cortado em 8000 caracteres, a mensagem diz quantas linhas ele tem e sugere `start_line`/`end_line`.
+- **`search {pattern, path?, glob?, ignore_case?}`:** regex Python (`re`) linha a linha, formato `arquivo:linha: texto` (linha cortada em 200 caracteres), até 50 resultados com uma nota se houver mais. `glob` filtra pelo caminho relativo (`*.py`, `src/**/*.cpp`). Ignora `.git`, `node_modules`, `__pycache__`, `.venv`/`venv`, binários e arquivos acima de 1 MB; varre no máximo 5000 arquivos e 15 s (a nota avisa que a busca ficou incompleta). Links simbólicos para pastas não são seguidos, e um link para um arquivo só vale se o destino estiver dentro da pasta.
+- **`list_dir` com `depth`** (1 a 4): árvore indentada, no máximo 300 entradas (com nota quando corta). Esconde os mesmos diretórios do `search`.
+- **Privacidade:** as quatro passam pelo mesmo confinamento à pasta e pelo `agent.protected_paths`: nada de `sessions/`, `profiles/`, `system_prompt.md` e `settings.json` aparece no `search` nem no `list_dir` (nem o nome), mesmo que a pasta da sessão os contenha.
 
 As tools de arquivo ficam restritas ao workspace (`./workspace`; numa sessão, à pasta da sessão). **`run_command` não é um sandbox:** o comando roda com as suas permissões e só começa no workspace. Por isso a confirmação vem ligada; só use `AUTO_APPROVE=1` dentro de um container/VM.
 
@@ -191,7 +203,7 @@ Imagens:
 - `WEB=0` desliga as tools de imagem e o proxy.
 - Modelos pequenos às vezes improvisam o formato. O harness é tolerante:
   - Imagens escritas como tag (`<show_image url=".." align=".." />`, `<img src="..">`, `<image>{json}</image>`, com ou sem `<center>`) viram a sintaxe Markdown **no mesmo lugar do texto**. Trechos de código ficam intactos, e a legenda é saneada.
-  - `<tool_call>{...}</tool_call>` escrito como texto vira uma chamada de verdade, mas só para tools de leitura e exibição (web, imagens, `list_dir`, `read_file`). `run_command` e `write_file` nunca são disparados a partir de texto.
+  - `<tool_call>{...}</tool_call>` escrito como texto vira uma chamada de verdade, mas só para tools de leitura e exibição (web, imagens, `list_dir`, `read_file`, `search`). `run_command`, `write_file` e `edit_file` nunca são disparados a partir de texto.
 
 ## sudo
 

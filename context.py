@@ -23,12 +23,24 @@ def _last_user(msgs) -> int:
 
 def action_label(call: dict) -> str:
     fn = call.get("function", {})
+    name = fn.get("name", "?")
     a = fn.get("arguments") or {}
     if not isinstance(a, dict):
         a = {}
-    arg = str(a.get("command") or a.get("path") or a.get("query") or a.get("url") or a.get("section") or "").replace("\n", " ")
-    arg = arg[:70] + ("…" if len(arg) > 70 else "")
-    return f"{fn.get('name', '?')} {arg}".strip()
+
+    def short(v, n=70):
+        v = str(v if v is not None else "").replace("\n", " ")
+        return v[:n] + ("…" if len(v) > n else "")
+
+    if name == "search":
+        parts = [f'"{short(a.get("pattern"), 50)}"', short(a.get("path"), 40), short(a.get("glob"), 40)]
+        return "search " + " ".join(p for p in parts if p and p != '""')
+    if name == "read_file" and (a.get("start_line") or a.get("end_line")):
+        return f"read_file {short(a.get('path'), 50)}:{a.get('start_line') or 1}-{a.get('end_line') or ''}"
+    if name == "list_dir" and a.get("depth"):
+        return f"list_dir {short(a.get('path') or '.', 50)} (depth {a.get('depth')})"
+    arg = short(a.get("command") or a.get("path") or a.get("query") or a.get("url") or a.get("section") or "")
+    return f"{name} {arg}".strip()
 
 
 def action_outcome(result):
