@@ -39,6 +39,7 @@ TOR_CHECK_URL = "https://check.torproject.org/api/ip"
 # Ganchos (no estilo de agent.protected_paths): o server.py os troca por funções que leem a configuração na hora.
 # Sozinho (sem o servidor), o módulo fala direto com a internet.
 tor_enabled = lambda: False
+internet_enabled = lambda: True     # o botão 🌐 da interface (settings.json): desligado, nada sai para a internet
 safe_search = lambda: True          # busca segura (SafeSearch) nas buscas; o servidor liga ao settings.json
 tor_socks = lambda: TOR_SOCKS
 
@@ -271,6 +272,8 @@ def _request(url: str, accept: str, data: dict = None, limit: int = MAX_BYTES, f
     """Única saída para a internet. Cabeçalhos: só User-Agent genérico e Accept (sem Accept-Language nem cookies).
     Com o Tor ligado (ou force_tor), nunca há conexão direta de reserva. `referer` só existe para a API de imagens
     do DuckDuckGo, que exige a própria página inicial como Referer: é um valor fixo do site, nunca algo do usuário."""
+    if not internet_enabled():
+        raise WebError("a internet do agente está desligada (botão 🌐 da interface)")
     tor = force_tor or tor_enabled()
     (_check_url_tor if tor else check_url)(url)
     headers = {"User-Agent": UA, "Accept": accept}

@@ -74,6 +74,12 @@ agent_module.protected_paths = lambda: [PROFILES.root, SESSIONS.root, SYSTEM_PRO
 web.tor_enabled = lambda: SETTINGS.tor
 web.tor_socks = lambda: SETTINGS.socks
 web.safe_search = lambda: SETTINGS.safe_search
+web.internet_enabled = lambda: SETTINGS.web       # o botão 🌐 (o WEB=0 só tira as tools, como antes)
+
+
+def web_on() -> bool:
+    """Internet do agente: WEB=0 desliga de vez; senão vale o botão 🌐 da interface (settings.json)."""
+    return WEB and SETTINGS.web
 agent_module.torsocks_proxy = lambda: SETTINGS.socks if SETTINGS.tor and SETTINGS.tor_commands else None
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 APPROVAL_TIMEOUT = 300
@@ -793,7 +799,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _settings_json(self):
         return json.dumps({**SETTINGS.get(), "socks": SETTINGS.socks, "tor_reachable": web.tor_reachable(),
-                           "sampling_presets": SAMPLING_PRESETS, "comfyui_url": imagegen.COMFYUI_URL}).encode()
+                           "sampling_presets": SAMPLING_PRESETS, "comfyui_url": imagegen.COMFYUI_URL,
+                           "web_env": WEB}).encode()
 
     def _imagegen_check(self):
         """Botão "Testar conexão" do painel ⚙: o ComfyUI responde? Quais checkpoints ele tem? Só loopback."""
@@ -871,8 +878,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _image(self):
         """Proxy de imagens: o navegador nunca fala direto com a internet; vale a mesma proteção do fetch_url."""
-        if not WEB:
-            return self._send(403, "tools de internet desligadas (WEB=0)".encode(), "text/plain; charset=utf-8")
+        if not web_on():
+            return self._send(403, "internet desligada (botão 🌐 ou WEB=0)".encode(), "text/plain; charset=utf-8")
         url = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("u", [""])[0]
         try:
             with web.isolation("imagens"):
@@ -1012,7 +1019,8 @@ class Handler(BaseHTTPRequestHandler):
             # O mesmo modelo julga, olhando a imagem, se ela tem o que o pedido exige (E9/E11): o harness decide, não o
             # "OK" do agente. Ele também responde as perguntas do view_image.
             describe = judge = ask = None
-            if WEB:
+            web_ok = web_on()
+            if web_ok:
                 vmodel = PROFILES.vision_model(profile)
                 seer = vmodel if vmodel and model_has_vision(vmodel) else model if model_has_vision(model) else None
                 if seer:
@@ -1020,7 +1028,7 @@ class Handler(BaseHTTPRequestHandler):
             # Geração de imagens (E12): a tool só existe com a opção ligada no painel ⚙.
             generate = image_generator(workspace, model, PROFILES.vision_model(profile), link) if SETTINGS.imagegen["enabled"] else None
             run_turn(history, ollama_stream(model, data.get("think"), SETTINGS.sampling, link), emit, approve, workspace,
-                     tools=available_tools(WEB, describe is not None, generate is not None),
+                     tools=available_tools(web_ok, describe is not None, generate is not None),
                      personality=PROFILES.personality(data.get("profile")), num_ctx=NUM_CTX,
                      system_template=SYSTEM_PROMPT.custom(), describe=describe, judge=judge, ask=ask, generate=generate)
         except (BrokenPipeError, ConnectionResetError, Disconnected):

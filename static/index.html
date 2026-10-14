@@ -214,6 +214,7 @@
   #cfgDlg { max-height:92dvh; overflow-y:auto; }
   #cfgDlg .row { position:sticky; bottom:-16px; margin:12px -16px -16px; padding:10px 16px; background:var(--panel); border-top:1px solid var(--border); }
   #cfgMsg { min-height:1.2em; } #cfgMsg.ok { color:#3fb27f; } #cfgMsg.bad { color:#e46d80; }
+  #webBtn.on { border-color:#3fb27f; } #webBtn.off { border-color:#c0475a; filter:grayscale(1); opacity:.75; }
   #torBtn.on { border-color:#3fb27f; } #torBtn.off { color:var(--muted); } #torBtn.down { border-color:#c0475a; color:#e46d80; }
   label.check { display:flex; align-items:center; gap:8px; margin:8px 0; cursor:pointer; }
   #torMsg { min-height:1.2em; }
@@ -236,6 +237,7 @@
   <span class="avatar" id="headerAvatar">IA</span>
   <div class="sess-head"><div id="sessTitle"></div><div id="sessFolder"></div></div>
   <span id="sessExtra"><button id="agentsBtn" type="button" hidden title="Memória do projeto: as anotações do agente sobre esta pasta, incluídas no contexto de toda mensagem">AGENTS.md</button></span><!-- ações da sessão ativa -->
+  <button id="webBtn" class="on hbtn" type="button" title="Internet do agente: ligada. Clique para desligar." aria-label="Internet do agente: ligada" aria-pressed="true">🌐</button>
   <button id="torBtn" class="off hbtn" type="button" title="Pesquisas do agente pelo Tor: o provedor não vê o que é pesquisado e os sites não veem quem pesquisa" aria-label="Tor">🧅</button>
   <button id="cfgBtn" class="hbtn" type="button" title="Configurações: raciocínio, modo bypass, pesquisas, amostragem e geração de imagens" aria-label="Abrir as configurações">⚙</button>
   <span class="model" id="model"></span>
@@ -774,6 +776,25 @@ $("sysSave").addEventListener("click", async () => {
 api("GET", "/api/system-prompt").then(j => markSys(j.custom)).catch(() => {});
 
 // ---- Tor: a configuração vive no servidor (o proxy de imagens também a segue)
+// Botão 🌐: liga e desliga a internet do agente (busca, páginas, imagens), guardado no servidor (settings.json).
+// Desligada, nada sai para a internet: as tools somem para o modelo e o proxy de imagens também recusa.
+function showWeb(j) {
+  const b = $("webBtn"), on = !!j && j.web !== false && j.web_env !== false;
+  b.classList.toggle("on", on); b.classList.toggle("off", !on);
+  b.setAttribute("aria-pressed", on ? "true" : "false");
+  const label = on ? "Internet do agente: ligada" : "Internet do agente: desligada";
+  b.title = !j ? "Internet do agente: estado desconhecido"
+    : j.web_env === false ? "Internet do agente: desligada pelo servidor (WEB=0)"
+    : `${label}. Clique para ${on ? "desligar (nada sai para a internet; comandos do terminal não são afetados)" : "ligar"}.`;
+  b.setAttribute("aria-label", label);
+  b.disabled = !!j && j.web_env === false;
+}
+$("webBtn").addEventListener("click", async () => {
+  const on = $("webBtn").classList.contains("on");
+  try { const j = await api("PUT", "/api/settings", { web: !on }); showWeb(j); showTor(j); }
+  catch (e) { addMsg("error", "Erro: não consegui mudar a internet do agente: " + e.message); }
+});
+
 function showTor(j) {
   const b = $("torBtn"), state = !j ? "off" : !j.tor ? "off" : j.tor_reachable ? "on" : "down";
   b.classList.remove("on", "off", "down"); b.classList.add(state);
@@ -789,7 +810,7 @@ function showTor(j) {
     : `Ligado, mas o Tor não está acessível em ${j.socks}: as pesquisas vão falhar até você iniciar o serviço tor (sudo systemctl start tor).`;
 }
 async function loadTor() {
-  try { showTor(await api("GET", "/api/settings")); } catch { showTor(null); }
+  try { const j = await api("GET", "/api/settings"); showTor(j); showWeb(j); } catch { showTor(null); showWeb(null); }
 }
 async function saveTor(change) {
   $("torMsg").textContent = ""; $("torMsg").className = "";

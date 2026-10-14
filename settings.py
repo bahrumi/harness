@@ -2,6 +2,7 @@
 
   tor           pesquisas, leitura de páginas e imagens pelo Tor (padrão: ligado; TOR=0 muda o padrão)
   tor_commands  run_command sob torsocks quando o Tor está ligado (padrão: desligado)
+  web           internet do agente (busca, páginas, imagens): desligada = nada sai para a internet (padrão: ligada)
   safe_search   busca segura (SafeSearch) no DuckDuckGo e no Bing (padrão: ligada; desligada = sem filtro)
   sampling      opções de amostragem mandadas ao Ollama no chat (padrão: {} = não manda nada, vale o Modelfile)
   imagegen      geração de imagens pelo ComfyUI local (E12): enabled (padrão: desligado), checkpoint, width/height,
@@ -16,7 +17,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-KEYS = ("tor", "tor_commands", "safe_search")
+KEYS = ("tor", "tor_commands", "safe_search", "web")
 # chave -> (mínimo, máximo, só inteiro)
 SAMPLING = {
     "temperature": (0, 2, False),
@@ -160,7 +161,7 @@ class Settings:
     def __init__(self, path, default_tor: bool = True, socks: str = "127.0.0.1:9050"):
         self.path = Path(path)
         self.socks = socks                       # vem de TOR_SOCKS; não é gravado no arquivo
-        self.defaults = {"tor": bool(default_tor), "tor_commands": False, "safe_search": True}
+        self.defaults = {"tor": bool(default_tor), "tor_commands": False, "safe_search": True, "web": True}
         self._lock = threading.Lock()
 
     def _read(self) -> dict:
@@ -185,6 +186,10 @@ class Settings:
     @property
     def tor_commands(self) -> bool:
         return self._read()["tor_commands"]
+
+    @property
+    def web(self) -> bool:
+        return self._read()["web"]
 
     @property
     def safe_search(self) -> bool:
