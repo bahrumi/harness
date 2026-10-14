@@ -1,6 +1,6 @@
 """E2E (E8/E9): com um modelo que vê imagens, view_image e a conferência ficam ocultos como pesquisa; o juiz reprova
 a imagem errada, o modelo busca outra, a resposta nova substitui a anterior e a figura reprovada some (também ao
-recarregar); o bloco "O modelo viu" mostra a avaliação; o texto que o modelo escreve junto de uma pesquisa fica oculto."""
+recarregar); o bloco "O modelo viu" mostra o checklist ✓/✗ com a evidência, as perguntas e a avaliação; o texto que o modelo escreve junto de uma pesquisa fica oculto."""
 import base64
 import re
 import struct
@@ -38,10 +38,18 @@ def with_describer(replies):
     return script
 
 
+DOG = base64.b64encode(PICS["https://img.org/cao.png"][0]).decode()
+
+
 def judge(body):
-    """O juiz (chamada estruturada): reprova o cachorro num pedido de gato."""
-    prompt = body["messages"][0]["content"]
-    return {"match": False, "reason": "é um cachorro, não um gato"} if "cachorro" in prompt else {"match": True, "reason": "é um gato"}
+    """As chamadas estruturadas com a imagem: o juiz (E11: olha a imagem e devolve o checklist; reprova o cachorro num
+    pedido de gato) e as respostas às perguntas do view_image."""
+    if body["format"] == server.ASK_SCHEMA:
+        return {"respostas": ["Sim, um gato laranja deitado."]}
+    if body["messages"][0]["images"] == [DOG]:
+        return {"itens": [{"item": "um gato", "presente": False, "evidencia": "é um cachorro marrom"},
+                          {"item": "foto", "presente": True, "evidencia": "fotografia de jardim"}]}
+    return {"itens": [{"item": "um gato", "presente": True, "evidencia": "gato laranja no sofá"}]}
 
 
 @requires_playwright
@@ -51,6 +59,7 @@ class VisionE2E(E2ETestCase):
         web._image_cache.clear()
         server._describe_cache.clear()
         server._judge_cache.clear()
+        server._ask_cache.clear()
         for name, value in (("_request", lambda url, *a, **k: ("image/png", "utf-8", PICS.get(url, (_png(9, 9),))[0])),
                             ("search_images", lambda *a, **k: FOUND)):
             p = mock.patch.object(web, name, side_effect=value)
@@ -71,7 +80,7 @@ class VisionE2E(E2ETestCase):
                                    tool_call("show_image", url="https://img.org/cao.png"),     # sem olhar: escolheu errado
                                    "Pronto, aí está o gato. primeira",
                                    tool_call("search_images", query="orange cat"),
-                                   tool_call("view_image", url="https://img.org/gato.png"),
+                                   tool_call("view_image", url="https://img.org/gato.png", perguntas=["tem um gato?"]),
                                    "Aqui está o gato: ![gato](https://img.org/gato.png)"]),
                    capabilities=("completion", "vision", "tools"))
         self.ollama.structured_reply = judge
@@ -101,7 +110,17 @@ class VisionE2E(E2ETestCase):
             self.assertTrue(bad.is_visible())
             self.assertEqual(bad.locator("summary").get_attribute("title"), "https://img.org/cao.png")
             self.assertIn("Um cachorro marrom num jardim.", bad.inner_text())
-            self.assertEqual(bad.locator("p.verdict.bad").inner_text(), "✗ Não combina com o pedido: é um cachorro, não um gato.")
+            self.assertEqual(bad.locator("p.verdict.bad").inner_text(),
+                             "✗ Não combina com o pedido: falta: um gato (é um cachorro marrom).")
+            # o checklist do juiz, item a item, com a evidência vista na imagem (E11)
+            items = bad.locator("ul.checks li")
+            self.assertEqual(items.all_inner_texts(), ["✗ um gato — é um cachorro marrom", "✓ foto — fotografia de jardim"])
+            self.assertEqual([items.nth(i).get_attribute("class") for i in range(2)], ["bad", "ok"])
+            self.assertEqual(good.locator("ul.checks li.ok").inner_text(), "✓ um gato — gato laranja no sofá")
+            self.assertEqual(good.locator("dl.seen-qa").inner_text().split("\n"), ["P: tem um gato?", "R: Sim, um gato laranja deitado."])
+            self.assertEqual(bad.locator("dl.seen-qa").count(), 0)
+            self.assertNotIn("Checklist do sistema", good.inner_text())        # os cabeçalhos não aparecem como texto
+            self.assertNotIn("Perguntas sobre", good.inner_text())
             self.assertTrue(bad.locator("summary").inner_text().startswith("👁 ✗ O modelo viu: Um cachorro"))
             self.assertEqual(good.locator("p.verdict.ok").inner_text(), "✓ Combina com o pedido")
             self.assertNotIn("O usuário NÃO vê", good.inner_text())
@@ -110,7 +129,8 @@ class VisionE2E(E2ETestCase):
         agent_reqs = [r for r in self.ollama.requests if "tools" in r]
         self.assertEqual(len(agent_reqs), 6)
         self.assertFalse(any(m.get("images") for r in agent_reqs for m in r["messages"]))   # o agente só recebe texto
-        self.assertEqual(len(self.ollama.structured), 2)                         # o juiz: conferência e view_image
+        self.assertEqual(len(self.ollama.structured), 3)                         # o juiz (conferência e view_image) e a pergunta
+        self.assertTrue(all(b["messages"][0]["images"] for b in self.ollama.structured))   # todos olham a imagem
         self.page.reload()
         self.page.wait_for_selector(".msg.assistant:has-text('Aqui está o gato')")
         check()

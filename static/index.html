@@ -147,6 +147,14 @@
   details.seen p.verdict { margin-top:6px; font-weight:600; }
   details.seen p.verdict.ok { color:#3fa26b; }
   details.seen p.verdict.bad { color:#e46d80; }
+  details.seen dl.seen-qa { margin:6px 0 0; }
+  details.seen dl.seen-qa dt { color:var(--text); }
+  details.seen dl.seen-qa dd { margin:0 0 4px 14px; }
+  details.seen ul.checks { list-style:none; margin:6px 0 0; padding:0; color:var(--text); word-break:break-word; }
+  details.seen ul.checks li { margin:2px 0; }
+  details.seen ul.checks .mark { font-weight:700; }
+  details.seen ul.checks li.ok .mark { color:#3fa26b; }
+  details.seen ul.checks li.bad .mark { color:#e46d80; }
   figure.chat-img img { max-width:100%; border-radius:10px; border:1px solid var(--border); display:block; object-fit:contain; }
   figure.chat-img figcaption { color:var(--muted); font-size:13px; padding:4px 2px 0; }
   .msg.error { background:transparent; border:1px solid #c0475a; color:#e46d80; align-self:flex-start; }
@@ -989,27 +997,58 @@ function fillResult(block, text) {
   else if (["view_image", "review_images"].includes(block._call?.name)) addSeen(block, text);
 }
 
-// O que o modelo de visão viu: a descrição que o agente recebeu e a avaliação do juiz (combina ou não com o pedido),
-// sempre visíveis (mesmo com as pesquisas ocultas), com uma miniatura para conferir. O texto vem do resultado da tool
-// (formato do agent.view_image / review_text / approved_text; também o da E8, sem avaliação).
-const SEEN_RE = /\[imagem vista: (\S+)\][^\n]*\n(?:\[Descriç[^\n]*\]\n)?([\s\S]*?)(?:\nAvaliação do sistema: ([^\n]*)|(?=\n- \[imagem vista: |\nPedido do usuário: |\n\[Descrições feitas)|$)/g;
-const SEEN_TAIL_RE = /\n(?:Esta é uma miniatura|O usuário NÃO vê esta imagem)[^\n]*/g;
+// O que o modelo de visão viu: a descrição que o agente recebeu, as perguntas do agente com as respostas, o checklist
+// do juiz (cada elemento do pedido ✓/✗ com a evidência vista na imagem, E11) e a avaliação (combina ou não com o
+// pedido), sempre visíveis (mesmo com as pesquisas ocultas), com uma miniatura para conferir. O texto vem do resultado
+// da tool (formato do agent.view_image / review_text / approved_text; também o da E8, sem avaliação, e o da E9, sem
+// checklist), lido linha a linha.
+const SEEN_RE = /^(?:- )?\[imagem vista: (\S+)\]/;
+const SEEN_SKIP_RE = /^(?:Esta é uma miniatura|O usuário NÃO vê esta imagem|\(Só as \d+ primeiras perguntas)/;
+const SEEN_END_RE = /^(?:Pedido do usuário: |\[Descrições feitas|Busque outra imagem com search_images|Estas combinam com o pedido|Imagens já reprovadas|Conferência automática|- https?:\/\/)/;
+const CHECK_RE = /^- ([✓✗]) (.*?)(?: — (.*))?$/;
+function parseSeen(text) {
+  const out = [];
+  let cur = null, mode = "";
+  for (const line of String(text).split("\n")) {
+    const m = line.match(SEEN_RE);
+    if (m) {
+      cur = {url: m[1], desc: [], qa: [], checks: [], verdict: null};
+      out.push(cur);
+      mode = "head";
+      continue;
+    }
+    if (!cur) continue;
+    if (mode === "head" && /^\[Descriç/.test(line)) { mode = "desc"; continue; }
+    if (line.startsWith("Avaliação do sistema: ")) { cur.verdict = line.slice(22); cur = null; continue; }
+    if (SEEN_END_RE.test(line)) { cur = null; continue; }
+    if (SEEN_SKIP_RE.test(line)) continue;
+    if (line.startsWith("Perguntas sobre a imagem")) { mode = "qa"; continue; }
+    if (line.startsWith("Checklist do sistema")) { mode = "checks"; continue; }
+    if (mode === "qa" && line.startsWith("- P: ")) { cur.qa.push({q: line.slice(5), a: ""}); continue; }
+    if (mode === "qa" && line.startsWith("  R: ") && cur.qa.length) { cur.qa[cur.qa.length - 1].a = line.slice(5); continue; }
+    const c = mode === "checks" && line.match(CHECK_RE);
+    if (c) { cur.checks.push({ok: c[1] === "✓", item: c[2], evidence: c[3] || ""}); continue; }
+    if (mode === "head" || mode === "desc") { mode = "desc"; cur.desc.push(line); }
+  }
+  return out;
+}
 function addSeen(block, text) {
   let after = block;
-  for (const [, url, rawDesc, verdict] of text.matchAll(SEEN_RE)) {
-    const desc = rawDesc.replace(SEEN_TAIL_RE, "").trim();
-    if (!desc || !/^https?:\/\//i.test(url)) continue;
+  for (const s of parseSeen(text)) {
+    const desc = s.desc.join("\n").trim();
+    if (!desc || !/^https?:\/\//i.test(s.url)) continue;
+    const verdict = s.verdict || "";
     const d = document.createElement("details");
     d.className = "seen";
     d.open = true;
-    const bad = /^NÃO combina/.test(verdict || ""), good = /^combina/.test(verdict || "");
+    const bad = /^NÃO combina/.test(verdict), good = /^combina/.test(verdict);
     const sum = document.createElement("summary");
     sum.textContent = (bad ? "👁 ✗ " : good ? "👁 ✓ " : "👁 ") + "O modelo viu: " + desc.split("\n")[0];
-    sum.title = url;
+    sum.title = s.url;
     const body = document.createElement("div");
     body.className = "seen-body";
     const img = document.createElement("img");
-    img.src = "/api/image?u=" + encodeURIComponent(url);
+    img.src = "/api/image?u=" + encodeURIComponent(s.url);
     img.alt = "";
     img.loading = "lazy";
     img.referrerPolicy = "no-referrer";
@@ -1017,6 +1056,34 @@ function addSeen(block, text) {
     const p = document.createElement("p");
     p.textContent = desc;
     box.append(p);
+    if (s.qa.length) {
+      const qa = document.createElement("dl");
+      qa.className = "seen-qa";
+      for (const {q, a} of s.qa) {
+        const dt = document.createElement("dt"), dd = document.createElement("dd");
+        dt.textContent = "P: " + q;
+        dd.textContent = "R: " + (a || "(sem resposta)");
+        qa.append(dt, dd);
+      }
+      box.append(qa);
+    }
+    if (s.checks.length) {
+      const ul = document.createElement("ul");
+      ul.className = "checks";
+      for (const c of s.checks) {
+        const li = document.createElement("li");
+        li.className = c.ok ? "ok" : "bad";
+        const mark = document.createElement("span");
+        mark.className = "mark";
+        mark.textContent = c.ok ? "✓" : "✗";
+        const item = document.createElement("b");
+        item.textContent = c.item;
+        li.append(mark, " ", item);
+        if (c.evidence) li.append(" — " + c.evidence);
+        ul.append(li);
+      }
+      box.append(ul);
+    }
     if (bad || good) {
       const v = document.createElement("p");
       v.className = "verdict " + (bad ? "bad" : "ok");

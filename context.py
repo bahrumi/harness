@@ -332,6 +332,7 @@ ECHO_LINE_RE = re.compile(
     r"|Conferência automática do sistema\b"
     r"|\[imagem vista: "
     r"|Avaliação do sistema: "
+    r"|Checklist do sistema \(|Perguntas sobre a imagem \(respondidas"
     r")", re.I)
 # o cabeçalho da nota de estado (E10) e o antigo, do fim do prompt de sistema (até a E9)
 STATE_HEAD_RE = re.compile(r"^\s*(?:(?:#{1,6}\s*)?Estado do pedido atual \(gerado pelo sistema\)\s*"
