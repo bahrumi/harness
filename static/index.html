@@ -857,7 +857,7 @@ function fillCheckpoints(names) {
   const sel = $("igCheckpoint"), want = igSaved.checkpoint || "";
   sel.textContent = "";
   const add = (value, label) => { const o = document.createElement("option"); o.value = value; o.textContent = label; sel.append(o); };
-  add("", names.length ? "— escolha um checkpoint —" : "— nenhum (teste a conexão) —");
+  add("", names.length ? "Automático (o primeiro da lista)" : "— nenhum (teste a conexão) —");
   names.forEach(n => add(n, n));
   if (want && !names.includes(want)) add(want, want + (names.length ? " (não encontrado no ComfyUI)" : ""));
   sel.value = want;
@@ -893,7 +893,7 @@ $("igSave").addEventListener("click", async () => {
   try {
     const j = await api("PUT", "/api/settings", { imagegen: body });
     fillImagegen(j.imagegen, j.comfyui_url);
-    igMsg(j.imagegen.enabled && !j.imagegen.checkpoint ? "Salvo, mas escolha um checkpoint para gerar." : "Salvo.", "ok");
+    igMsg(j.imagegen.enabled && !j.imagegen.checkpoint ? "Salvo. Sem checkpoint escolhido, usa o primeiro que o ComfyUI tiver." : "Salvo.", "ok");
   } catch (e) { igMsg(e.message, "bad"); }
 });
 $("safeSearch").addEventListener("change", async e => {

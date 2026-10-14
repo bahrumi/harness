@@ -374,6 +374,19 @@ class ServerTests(unittest.TestCase):
             return call("generate_image", prompt='a red fox in the snow, "golden hour", photorealistic', width=768, seed=99)
         return "Gerei a imagem da raposa."
 
+    def test_without_a_chosen_checkpoint_the_first_available_is_used(self):
+        self.start(self.script)
+        self.comfy.checkpoints = ["z_model.safetensors", "a_model.safetensors"]
+        server.SETTINGS.update({"imagegen": {"enabled": True, "checkpoint": ""}})
+        s = self.session()
+        status, _, _ = self.req("POST", f"/api/sessions/{s['id']}/chat", {"message": "desenhe uma raposa"})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.comfy.prompts[0]["prompt"]["4"]["inputs"]["ckpt_name"], "a_model.safetensors")
+        # sem nenhum checkpoint no ComfyUI, o modelo é avisado para pedir ao usuário
+        self.comfy.checkpoints = []
+        self.req("POST", f"/api/sessions/{s['id']}/chat", {"message": "outra"})
+        self.assertIn("nenhum checkpoint escolhido", json.dumps(self.history(s["id"]), ensure_ascii=False))
+
     def test_full_flow(self):
         self.start(self.script)
         order = []

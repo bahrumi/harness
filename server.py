@@ -496,6 +496,13 @@ def image_generator(workspace: Path, model: str, vision_model: str = None, link=
         cfg = SETTINGS.imagegen
         try:
             client = imagegen.ComfyClient(imagegen.COMFYUI_URL)
+            if not cfg.get("checkpoint"):           # nada escolhido no ⚙: usa o primeiro checkpoint que o ComfyUI tem
+                try:
+                    names = sorted(client.checkpoints())
+                except imagegen.ImageGenError:
+                    names = []
+                if names:
+                    cfg = {**cfg, "checkpoint": names[0]}
             p = imagegen.parse_args(args, cfg)
             data, (ctype, width, height), used, custom = imagegen.generate(
                 p, client, cancelled=lambda: link is not None and link.cancelled,
