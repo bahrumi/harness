@@ -115,12 +115,17 @@ SHOW_IMAGE_VISION_DESCRIPTION = ("Mostra uma imagem da internet na conversa, no 
 # Geração de imagens (E12): só quando o usuário liga no painel ⚙. Roda no ComfyUI local, sem aprovação.
 GENERATE_IMAGE_TOOL = {"type": "function", "function": {
     "name": "generate_image", "description": "CRIA uma imagem nova com o gerador de imagens local (Stable Diffusion) e a "
-    "mostra ao usuário. Escreva o prompt de geração EM INGLÊS, detalhado: assunto, estilo (photo, digital painting, "
-    "anime…), iluminação, composição/enquadramento, cores e qualidade (ex.: 'a red fox sitting in a snowy forest, "
-    "golden hour light, shallow depth of field, photorealistic, highly detailed'). Leva de alguns segundos a minutos.",
+    "mostra ao usuário. O prompt é uma lista de TAGS EM INGLÊS separadas por vírgula, no formato que o Stable Diffusion "
+    "espera: primeiro as tags de qualidade, depois o assunto e a quantidade, os detalhes (cabelo, roupa, expressão, "
+    "pose), o cenário, a iluminação, o enquadramento e o estilo. Dê mais peso a uma tag com (tag:1.2) e menos com "
+    "(tag:0.8); nada de frases longas. Ex.: 'masterpiece, best quality, 1girl, solo, long hair, silver hair, blue eyes, "
+    "school uniform, smile, cherry blossoms, (sunset:1.2), cinematic lighting, upper body, anime style'. Leva de "
+    "alguns segundos a minutos.",
     "parameters": {"type": "object", "required": ["prompt"], "properties": {
-        "prompt": {"type": "string", "description": "Prompt de geração, em inglês, detalhado"},
-        "negative_prompt": {"type": "string", "description": "O que evitar, em inglês (opcional; há um padrão)"},
+        "prompt": {"type": "string", "description": "Tags em inglês separadas por vírgula, das de qualidade às de estilo, "
+                   "com pesos (tag:1.2) quando algo for importante"},
+        "negative_prompt": {"type": "string", "description": "Tags em inglês do que evitar, separadas por vírgula "
+                            "(opcional; há um padrão: lowres, blurry, worst quality, bad anatomy…)"},
         "width": {"type": "integer", "description": "Largura em px, múltiplo de 64, de 512 a 1536 (padrão das configurações)"},
         "height": {"type": "integer", "description": "Altura em px, múltiplo de 64, de 512 a 1536 (padrão das configurações)"},
         "seed": {"type": "integer", "description": "Semente (opcional): repita para variar só o prompt"}}}}}
@@ -972,8 +977,9 @@ VISION_RULES = ("Você pode ver imagens: antes de mostrar uma imagem (show_image
 
 
 # Geração de imagens (E12): só entra no prompt quando o generate_image é oferecido.
-IMAGEGEN_RULES = ("Quando o usuário pedir para CRIAR, GERAR, DESENHAR ou ILUSTRAR uma imagem, use generate_image com um "
-                  "prompt em inglês detalhado (assunto, estilo, iluminação, composição, qualidade){web}. A imagem gerada "
+IMAGEGEN_RULES = ("Quando o usuário pedir para CRIAR, GERAR, DESENHAR ou ILUSTRAR uma imagem, use generate_image com o "
+                  "prompt em tags em inglês separadas por vírgula, como o Stable Diffusion espera (ex.: masterpiece, "
+                  "best quality, 1girl, long hair, ...; pesos com (tag:1.2)){web}. A imagem gerada "
                   "já aparece para o usuário e fica salva na pasta do projeto: não a repita em Markdown; diga em poucas "
                   "palavras o que gerou e onde ficou. Se ela não sair como o pedido, gere de novo com um prompt melhor.")
 IMAGEGEN_WEB = "; para imagens que já existem na internet (fotos reais, wallpapers, logos), use search_images"

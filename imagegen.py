@@ -40,7 +40,8 @@ POLL_INTERVAL = 1.0
 REQUEST_TIMEOUT = 30
 MARKERS = ("prompt", "negative_prompt", "width", "height", "seed", "steps", "cfg", "checkpoint")
 MARKER_RE = re.compile(r"\{\{\s*([A-Za-z_]+)\s*\}\}")
-DEFAULT_NEGATIVE = "lowres, blurry, worst quality, low quality, jpeg artifacts, watermark, text, signature, deformed"
+DEFAULT_NEGATIVE = ("lowres, blurry, (worst quality:1.4), (low quality:1.4), jpeg artifacts, watermark, text, signature, "
+                    "username, bad anatomy, bad hands, extra fingers, missing fingers, deformed, disfigured")
 START_HINT = "Inicie o ComfyUI com `python main.py --listen 127.0.0.1 --lowvram` (veja o README)."
 
 
