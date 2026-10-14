@@ -10,7 +10,7 @@ from .fixture import E2ETestCase, FakeSocks, requires_playwright
 class TorButtonE2E(E2ETestCase):
     def state(self, expected):
         self.page.wait_for_selector(f"#torBtn[data-state='{expected}']")
-        return self.page.text_content("#torBtn")
+        return self.page.get_attribute("#torBtn", "title")
 
     def test_button_shows_the_state_and_the_dialog_saves_on_the_server(self):
         self.start([])                                            # Tor desligado e SOCKS numa porta fechada

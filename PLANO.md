@@ -13,7 +13,7 @@ Status: ✅ feito · 🔄 em andamento · ⏳ pendente
 | E4 | AGENTS.md (memória do projeto, por pasta) | ✅ |
 | E5 | Ferramentas de código (`edit_file`, `search`, leitura por linhas) | ✅ |
 | E6 | Qualidade do texto (amostragem, eco de marcas, repetição, remover o corretor) + vigia de desconexão | ✅ |
-| E7 | Painel de configurações (cabeçalho limpo) | ⏳ |
+| E7 | Painel de configurações (cabeçalho limpo) | ✅ |
 | E8 | Sandbox com Docker para `run_command` (opcional) | ⏳ |
 
 ---
@@ -220,6 +220,12 @@ Status: ✅ feito · 🔄 em andamento · ⏳ pendente
 - Um botão ⚙ no cabeçalho abre um painel com: Raciocínio, Modo bypass, Mostrar pesquisas e a amostragem da E6, que é guardada no servidor.
 - O cabeçalho fica com: sessão, perfil, Perfis…, Prompt…, AGENTS.md, 🧅 (compacto) e ⚙.
 - Em tela estreita, o cabeçalho cabe em no máximo 2 linhas.
+
+**Como ficou (desvios):**
+- 🧅 virou só o ícone: o estado vai pela cor da borda, pelo `title` e pelo `aria-label` (não mais pelo texto do botão; o e2e do Tor passou a ler o `title`). O `showTor` troca só as classes de estado, para não perder a `hbtn`.
+- A amostragem usa o `PUT /api/settings` como já era (aceita só `{"sampling": {...}}`, sem os outros campos); o servidor não mudou. Os atalhos só preenchem os campos; quem grava é o **Salvar**. O limite do `min`/`max` do HTML espelha o `SAMPLING` do `settings.py`, mas a validação que vale é a do servidor (o 400 aparece na mensagem do painel).
+- Em até 700 px o cabeçalho quebra em duas linhas fixas (título e ícones; depois perfil, Perfis…, Prompt…, AGENTS.md) e o nome do modelo some. O painel rola dentro da tela, com Salvar e Fechar sempre visíveis.
+- Teste: `tests/e2e/test_settings_panel.py`.
 
 ## E8. Sandbox com Docker (opcional)
 

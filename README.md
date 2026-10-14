@@ -123,7 +123,7 @@ sudo pacman -S torsocks            # opcional: só para "Comandos do agente via 
 sudo systemctl enable --now tor
 ```
 
-Para verificar: o botão **🧅 Tor** no cabeçalho mostra o estado (ligado, desligado, ou ligado mas inacessível: a porta SOCKS não responde) e abre um diálogo com as opções e o botão **Verificar conexão**, que pede `https://check.torproject.org/api/ip` pelo Tor e diz se a saída é mesmo do Tor. No terminal: `curl --socks5-hostname 127.0.0.1:9050 https://check.torproject.org/api/ip`.
+Para verificar: o botão **🧅** no cabeçalho mostra o estado por cor e pelo `title` (passe o mouse) (ligado, desligado, ou ligado mas inacessível: a porta SOCKS não responde) e abre um diálogo com as opções e o botão **Verificar conexão**, que pede `https://check.torproject.org/api/ip` pelo Tor e diz se a saída é mesmo do Tor. No terminal: `curl --socks5-hostname 127.0.0.1:9050 https://check.torproject.org/api/ip`.
 
 Como funciona:
 - **Cliente SOCKS5 na stdlib**, dentro do `web.py`: cada conexão (HTTP ou HTTPS) abre um túnel no Tor pedindo o **nome** do site (endereço do tipo domínio), e quem resolve é o Tor. Nenhum DNS local acontece no modo Tor. O HTTPS é feito por cima do túnel, com verificação de certificado e de nome. Os redirecionamentos continuam conferidos. Os timeouts sobem para 45 s.
@@ -160,9 +160,13 @@ O botão **Nova conversa** saiu. No lugar dele, **+ Nova sessão** (na barra lat
 
 Uma sessão nova não leva nada da anterior para o modelo: o contexto é só o histórico dela. Continuam valendo, de propósito: os arquivos da **pasta** (se você escolher uma pasta que outra sessão usa, o agente vê os mesmos arquivos), os **perfis** (personalidade, foto, modelo) e o **prompt de sistema** global. O Ollama é chamado sem estado a cada mensagem (o cache de contexto dele só acelera, não carrega conteúdo de uma conversa para outra).
 
+## Painel de configurações (⚙)
+
+O cabeçalho fica só com a sessão, o perfil, **Perfis…**, **Prompt…**, **AGENTS.md**, **🧅** (só o ícone; o estado do Tor aparece pela cor da borda e pelo `title`) e **⚙**. O ⚙ abre um painel (fecha com Esc ou **Fechar**) com **Raciocínio**, **Modo bypass**, **Mostrar pesquisas** (os três ficam no `localStorage` do navegador) e a **Amostragem** (guardada no servidor, em `settings.json`). Em tela estreita o cabeçalho ocupa no máximo 2 linhas e o nome do modelo some (ele continua no editor de perfis).
+
 ## Raciocínio
 
-O seletor **Raciocínio** no topo tem três modos (a escolha fica salva):
+O seletor **Raciocínio**, no painel **⚙** do cabeçalho, tem três modos (a escolha fica salva):
 - **visível** (padrão): o raciocínio aparece num bloco recolhível "🧠 Raciocínio" no balão. Fica aberto enquanto o modelo pensa, fecha quando a resposta começa e mostra quanto tempo levou ("🧠 Raciocínio · 12s").
 - **oculto**: o modelo pensa normalmente, mas nada do raciocínio aparece (nem balão vazio). Só a linha de status.
 - **desligado**: o modelo não pensa (`think: false` vai de verdade para o Ollama). Responde bem mais rápido, mas o Qwen costuma errar mais sem pensar.
@@ -181,7 +185,7 @@ O modelo não tem relógio e responde com a data do treinamento (por isso dizia 
 
 ### Amostragem
 
-As opções de amostragem do chat ficam **no servidor**, em `settings.json` (campo `sampling`), e valem para todas as abas. O padrão é **não mandar nada**: vale o que o Modelfile do modelo define. Cada opção definida vai no `options` da chamada de chat ao Ollama, junto do `num_ctx`. O validador do modo bypass não usa estas opções (continua com temperatura 0). Ainda não há controles na interface (vêm no painel ⚙ da E7): use a API ou edite o arquivo.
+As opções de amostragem do chat ficam **no servidor**, em `settings.json` (campo `sampling`), e valem para todas as abas. O padrão é **não mandar nada**: vale o que o Modelfile do modelo define. Cada opção definida vai no `options` da chamada de chat ao Ollama, junto do `num_ctx`. O validador do modo bypass não usa estas opções (continua com temperatura 0). Na interface, a seção **Amostragem** do painel **⚙** tem um campo para cada opção (vazio = não manda), os atalhos **Qwen3 com raciocínio**, **Qwen3 sem raciocínio** e **Padrão do modelo** (que só preenchem os campos) e o botão **Salvar**, que mostra a mensagem de erro do servidor quando um valor sai da faixa. Também dá para usar a API ou editar o arquivo.
 
 | opção | faixa | o que faz |
 |---|---|---|
@@ -222,7 +226,7 @@ Imagens:
 - O navegador **nunca acessa a internet direto**: as imagens passam pelo servidor (`/api/image`), que usa as mesmas proteções do `fetch_url` (nada de rede interna), confere o conteúdo pelo cabeçalho do arquivo (não pelo `Content-Type`) e recusa SVG.
 - **Onde o modelo acha imagens (sem lista de sites permitidos):** `search_images` mistura a web aberta (qualquer site, via Bing Imagens) com o Wikimedia Commons (licença livre, bom para termos raros ou científicos); pode pedir só uma das fontes. Também vale a lista de imagens que o `fetch_url` devolve para cada página e URLs que você der. As imagens da web aberta podem ter direitos autorais e alguns sites bloqueiam hotlink (o modelo recebe o erro e tenta outra).
 - **Pesquisar antes de mostrar:** `show_image` e as imagens do texto só aceitam URLs que apareceram num resultado de busca (`search_images`, lista do `fetch_url`) ou na sua mensagem. URL inventada é recusada com um erro, e o modelo é mandado pesquisar primeiro (a comparação ignora fragmento, codificação e parâmetros `utm_*`). O que o próprio modelo escreveu nunca conta como "conhecido".
-- **Pesquisas ocultas:** os blocos de `web_search`, `fetch_url`, `search_images`, `show_image`, `check_images` e `system_note` ficam ocultos no chat: só aparece uma linha passageira ("🔎 Pesquisando: ...", "🌐 Lendo ...") enquanto o modelo trabalha, e as tentativas que falham são refeitas sem poluir a conversa. A opção **Mostrar pesquisas** no topo revela os blocos (a escolha fica salva). Comandos e escrita de arquivos continuam sempre visíveis, porque você precisa ver e aprovar o que roda na sua máquina.
+- **Pesquisas ocultas:** os blocos de `web_search`, `fetch_url`, `search_images`, `show_image`, `check_images` e `system_note` ficam ocultos no chat: só aparece uma linha passageira ("🔎 Pesquisando: ...", "🌐 Lendo ...") enquanto o modelo trabalha, e as tentativas que falham são refeitas sem poluir a conversa. A opção **Mostrar pesquisas**, no painel ⚙, revela os blocos (a escolha fica salva). Comandos e escrita de arquivos continuam sempre visíveis, porque você precisa ver e aprovar o que roda na sua máquina.
 - **Verificação (continua valendo):** só entra imagem de verdade (PNG, JPEG, GIF ou WebP até 8 MB, conferidos pelo cabeçalho do arquivo, nunca pelo `Content-Type`; SVG é recusado), e rede interna segue bloqueada.
 - `WEB=0` desliga as tools de imagem e o proxy.
 - Modelos pequenos às vezes improvisam o formato. O harness é tolerante:
@@ -240,7 +244,7 @@ Limite: enquanto roda, o comando aprovado consegue ler essa senha, como qualquer
 
 ## Modo bypass (validador)
 
-Marcando **Modo bypass** na UI, cada `run_command` passa antes por uma segunda chamada ao modelo (`validator.py`) que **não vê a conversa**: só recebe o comando e o workspace, sem tools, temperatura 0, resposta em JSON. O veredito aparece no bloco da tool:
+Marcando **Modo bypass** no painel ⚙, cada `run_command` passa antes por uma segunda chamada ao modelo (`validator.py`) que **não vê a conversa**: só recebe o comando e o workspace, sem tools, temperatura 0, resposta em JSON. O veredito aparece no bloco da tool:
 
 - Comandos com sudo não passam pelo validador (veja acima).
 - 🛡 **Seguro**: o comando roda sozinho.

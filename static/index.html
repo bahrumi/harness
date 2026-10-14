@@ -15,7 +15,20 @@
   #main { flex:1; min-width:0; height:100dvh; display:flex; flex-direction:column; }
   header { display:flex; align-items:center; gap:12px; padding:10px 16px; border-bottom:1px solid var(--border); background:var(--panel); flex-wrap:wrap; row-gap:6px; }
   header button, header label, header select, header .model { white-space:nowrap; }
-  header .model { color:var(--muted); font-size:13px; }
+  header .model { color:var(--muted); font-size:13px; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+  header .hbtn { padding:6px 10px; line-height:1.3; order:1; }   /* 🧅 e ⚙: só o ícone; no fim da linha em tela larga */
+  header #profileSel { max-width:100%; min-width:0; }
+  @media (max-width:700px) {
+    header { gap:8px; padding:8px 12px; }
+    header .hbtn { order:0; }                                   /* sobem para a primeira linha, ao lado do título */
+    header select#profileSel { flex:1 1 60px; min-width:70px; }
+    header .sess-head { flex-basis:90px; }
+    header::after { content:""; flex:0 0 100%; height:0; order:1; }   /* quebra de linha: título e ícones em cima, o resto embaixo */
+    header #profileSel, header #profBtn, header #sysBtn { order:2; }
+    header #sessExtra { order:3; }
+    header #profileSel, header #profBtn, header #sysBtn, header #agentsBtn { padding:6px 8px; font-size:14px; }
+  }
+  @media (max-width:700px) { header .model { display:none; } }   /* o modelo também aparece no editor de perfis */
   .sess-head { flex:1 1 200px; min-width:0; line-height:1.3; }
   #sessTitle { font-size:15px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   #sessFolder { font:12px ui-monospace, Menlo, Consolas, monospace; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -69,7 +82,7 @@
   :root.has-avatar .chat-row .avatar, :root.has-avatar #headerAvatar, .avatar.has-img { color:transparent; font-size:0; }
   #headerAvatar { width:40px; height:40px; font-size:13px; }
   .avatar.sm { width:38px; height:38px; font-size:13px; }
-  select#profileSel, select#thinkMode { min-width:max-content; font:inherit; color:var(--text); background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:6px 8px; }
+  select#profileSel, select.sel { min-width:max-content; font:inherit; color:var(--text); background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:6px 8px; }
   .prof-item { display:flex; align-items:center; gap:10px; padding:8px 10px; border:1px solid var(--border); border-radius:10px; margin-bottom:8px; }
   .prof-item.active { border-color:var(--accent); }
   .prof-item .name { flex:1; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -166,6 +179,15 @@
   .ctx { width:100%; font-size:12px; color:var(--muted); min-height:1.2em; }
   .ctx.warn { color:#c98a1b; } .ctx.full { color:#c0475a; font-weight:600; }
   #send { background:var(--accent); border-color:var(--accent); color:#fff; padding:10px 16px; }
+  dialog h3 { margin:14px 0 4px; font-size:14px; }
+  dialog .field label.check { color:var(--text); font-size:15px; margin:0; }
+  dialog .field .hint { margin:2px 0 0; }
+  .presets { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:10px; }
+  .samp-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(190px, 1fr)); gap:4px 12px; }
+  .samp-grid .field { margin:6px 0; }
+  #cfgDlg { max-height:92dvh; overflow-y:auto; }
+  #cfgDlg .row { position:sticky; bottom:-16px; margin:12px -16px -16px; padding:10px 16px; background:var(--panel); border-top:1px solid var(--border); }
+  #cfgMsg { min-height:1.2em; } #cfgMsg.ok { color:#3fb27f; } #cfgMsg.bad { color:#e46d80; }
   #torBtn.on { border-color:#3fb27f; } #torBtn.off { color:var(--muted); } #torBtn.down { border-color:#c0475a; color:#e46d80; }
   label.check { display:flex; align-items:center; gap:8px; margin:8px 0; cursor:pointer; }
   #torMsg { min-height:1.2em; }
@@ -188,16 +210,12 @@
   <span class="avatar" id="headerAvatar">IA</span>
   <div class="sess-head"><div id="sessTitle"></div><div id="sessFolder"></div></div>
   <span id="sessExtra"><button id="agentsBtn" type="button" hidden title="Memória do projeto: as anotações do agente sobre esta pasta, incluídas no contexto de toda mensagem">AGENTS.md</button></span><!-- ações da sessão ativa -->
+  <button id="torBtn" class="off hbtn" type="button" title="Pesquisas do agente pelo Tor: o provedor não vê o que é pesquisado e os sites não veem quem pesquisa" aria-label="Tor">🧅</button>
+  <button id="cfgBtn" class="hbtn" type="button" title="Configurações: raciocínio, modo bypass, pesquisas e amostragem" aria-label="Abrir as configurações">⚙</button>
   <span class="model" id="model"></span>
   <select id="profileSel" title="Perfil do modelo: define a foto e a personalidade"></select>
   <button id="profBtn" title="Criar e editar perfis (foto + personalidade + modelo)">Perfis…</button>
   <button id="sysBtn" title="Editar o prompt de sistema: o texto base enviado ao modelo, igual para todos os perfis">Prompt…</button>
-  <label class="bypass" title="Um segundo Qwen, sem o contexto da conversa, valida cada comando. Se ele tiver dúvida, pergunta a você."><input type="checkbox" id="bypass"> Modo bypass</label>
-  <select id="thinkMode" title="Raciocínio do modelo: visível (aparece num bloco recolhível), oculto (ele pensa, mas só aparece o aviso 'Pensando…') ou desligado (ele não pensa: responde mais rápido, mas costuma errar mais).">
-    <option value="show">Raciocínio: visível</option><option value="hide">Raciocínio: oculto</option><option value="off">Raciocínio: desligado</option>
-  </select>
-  <label class="bypass" title="As pesquisas (busca, leitura de páginas, imagens) ficam ocultas e só aparece uma linha de status enquanto o modelo trabalha. Marque para ver os blocos."><input type="checkbox" id="showResearch"> Mostrar pesquisas</label>
-  <button id="torBtn" class="off" title="Pesquisas do agente pelo Tor: o provedor não vê o que é pesquisado e os sites não veem quem pesquisa">🧅 Tor</button>
 </header>
 <div id="log"><div class="wrap" id="msgs"></div></div>
 <div id="sessNote" class="sess-note" hidden></div>
@@ -256,6 +274,39 @@
     <span class="spacer"></span>
     <button id="agentsCancel" type="button">Cancelar</button>
     <button id="agentsSave" type="button" class="primary">Salvar</button>
+  </div>
+</dialog>
+
+<dialog id="cfgDlg" aria-labelledby="cfgTitle">
+  <h2 id="cfgTitle">⚙ Configurações</h2>
+  <div class="field">
+    <label for="thinkMode">Raciocínio</label>
+    <select id="thinkMode" class="sel" title="Raciocínio do modelo: visível (aparece num bloco recolhível), oculto (ele pensa, mas só aparece o aviso 'Pensando…') ou desligado (ele não pensa: responde mais rápido, mas costuma errar mais).">
+      <option value="show">Raciocínio: visível</option><option value="hide">Raciocínio: oculto</option><option value="off">Raciocínio: desligado</option>
+    </select>
+    <p class="hint">Visível mostra o pensamento do modelo num bloco recolhível; oculto mostra só "Pensando…"; desligado responde mais rápido, mas costuma errar mais.</p>
+  </div>
+  <div class="field">
+    <label class="check"><input type="checkbox" id="bypass"> Modo bypass</label>
+    <p class="hint">Um segundo Qwen, sem o contexto da conversa, valida cada comando. Se ele tiver dúvida, pergunta a você.</p>
+  </div>
+  <div class="field">
+    <label class="check"><input type="checkbox" id="showResearch"> Mostrar pesquisas</label>
+    <p class="hint">As pesquisas (busca, leitura de páginas, imagens) ficam ocultas e só aparece uma linha de status enquanto o modelo trabalha. Marque para ver os blocos.</p>
+  </div>
+  <h3>Amostragem</h3>
+  <p>A amostragem controla a "criatividade" e a repetição do modelo. Campo vazio = não manda nada: vale o que o modelo já define. Fica guardada no servidor e vale para todas as abas.</p>
+  <div class="presets">
+    <button id="sampThink" type="button" title="Recomendação da Qwen para o Qwen3 com raciocínio">Qwen3 com raciocínio</button>
+    <button id="sampNoThink" type="button" title="Recomendação da Qwen para o Qwen3 sem raciocínio">Qwen3 sem raciocínio</button>
+    <button id="sampClear" type="button" title="Limpa todos os campos: vale o que o modelo define">Padrão do modelo</button>
+  </div>
+  <div id="sampGrid" class="samp-grid"></div>
+  <p id="cfgMsg" role="status"></p>
+  <div class="row">
+    <button id="sampSave" type="button" class="primary">Salvar</button>
+    <span class="spacer"></span>
+    <button id="cfgClose" type="button">Fechar</button>
   </div>
 </dialog>
 
@@ -631,9 +682,11 @@ api("GET", "/api/system-prompt").then(j => markSys(j.custom)).catch(() => {});
 // ---- Tor: a configuração vive no servidor (o proxy de imagens também a segue)
 function showTor(j) {
   const b = $("torBtn"), state = !j ? "off" : !j.tor ? "off" : j.tor_reachable ? "on" : "down";
-  b.className = state;
+  b.classList.remove("on", "off", "down"); b.classList.add(state);
   b.dataset.state = state;
-  b.textContent = { on: "🧅 Tor: ligado", off: "🧅 Tor: desligado", down: "🧅 Tor: inacessível" }[state];
+  const label = { on: "Tor: ligado", off: "Tor: desligado", down: "Tor: inacessível" }[state];
+  b.title = `${label}. Pesquisas do agente pelo Tor: o provedor não vê o que é pesquisado e os sites não veem quem pesquisa. Clique para configurar.`;
+  b.setAttribute("aria-label", label);
   if (!j) return;
   $("torOn").checked = j.tor; $("torCmds").checked = j.tor_commands; $("torCmds").disabled = !j.tor;
   $("torSocks").textContent = j.socks;
@@ -666,6 +719,54 @@ $("torCheck").addEventListener("click", async () => {
   loadTor();
 });
 loadTor();
+
+// ---- Painel ⚙: raciocínio, bypass e pesquisas ficam no navegador (acima); a amostragem vive no servidor
+const SAMP_LABELS = {
+  temperature: "Temperatura (criatividade)", top_p: "Top P (amostragem por núcleo)", top_k: "Top K (candidatos)",
+  min_p: "Min P (corte de improváveis)", presence_penalty: "Penalidade de presença (assuntos novos)",
+  repeat_penalty: "Penalidade de repetição", repeat_last_n: "Janela da repetição (tokens)",
+};
+// faixas iguais às de settings.py (SAMPLING); o servidor é quem valida de verdade
+const SAMP_RANGE = {
+  temperature: [0, 2, 0.05], top_p: [0, 1, 0.01], top_k: [1, 200, 1], min_p: [0, 1, 0.01],
+  presence_penalty: [0, 2, 0.1], repeat_penalty: [0.5, 2, 0.05], repeat_last_n: [-1, 8192, 1],
+};
+let sampPresets = { think: {}, no_think: {} };
+const sampInput = {};
+for (const [key, [lo, hi, step]] of Object.entries(SAMP_RANGE)) {
+  const f = document.createElement("div"); f.className = "field";
+  const l = document.createElement("label"); l.textContent = SAMP_LABELS[key]; l.htmlFor = "samp_" + key;
+  const i = document.createElement("input");
+  Object.assign(i, { type: "number", id: "samp_" + key, className: "txt", min: lo, max: hi, step, placeholder: "padrão do modelo" });
+  i.dataset.key = key;
+  const h = document.createElement("p"); h.className = "hint"; h.textContent = `De ${String(lo).replace(".", ",")} a ${hi}${step === 1 ? ", inteiro" : ""}`;
+  f.append(l, i, h); $("sampGrid").append(f); sampInput[key] = i;
+}
+const cfgMsg = (t, cls = "") => { $("cfgMsg").textContent = t; $("cfgMsg").className = cls; };
+function fillSampling(obj) { for (const [k, i] of Object.entries(sampInput)) i.value = obj && obj[k] != null ? obj[k] : ""; }
+async function loadSampling() {
+  try {
+    const j = await api("GET", "/api/settings");
+    sampPresets = j.sampling_presets || sampPresets;
+    fillSampling(j.sampling);
+  } catch (e) { cfgMsg("Não foi possível carregar a amostragem: " + e.message, "bad"); }
+}
+$("cfgBtn").addEventListener("click", async () => { cfgMsg(""); $("cfgDlg").showModal(); await loadSampling(); });
+$("cfgClose").addEventListener("click", () => $("cfgDlg").close());
+$("sampThink").addEventListener("click", () => { fillSampling(sampPresets.think); cfgMsg("Preenchido (ainda não salvo)."); });
+$("sampNoThink").addEventListener("click", () => { fillSampling(sampPresets.no_think); cfgMsg("Preenchido (ainda não salvo)."); });
+$("sampClear").addEventListener("click", () => { fillSampling(null); cfgMsg("Campos limpos (ainda não salvo)."); });
+$("sampSave").addEventListener("click", async () => {
+  const sampling = {};
+  for (const [k, i] of Object.entries(sampInput)) {
+    if (i.value.trim() === "") continue;
+    const n = Number(i.value.replace(",", "."));
+    if (!Number.isFinite(n)) { cfgMsg(`${SAMP_LABELS[k]}: valor inválido.`, "bad"); return; }
+    sampling[k] = n;
+  }
+  try { const j = await api("PUT", "/api/settings", { sampling }); fillSampling(j.sampling); cfgMsg("Salvo.", "ok"); }
+  catch (e) { cfgMsg(e.message, "bad"); }
+});
 
 // Migração única: a foto antiga ficava no localStorage; vira o perfil "Assistente". O editor do prompt inteiro e o revisor de português foram removidos (chaves apagadas).
 (async function init() {
