@@ -252,6 +252,21 @@ class SearchTests(Base):
         self.assertIn("busca incompleta", out)
 
 
+class CatastrophicRegexTests(Base):
+    def test_backtracking_bombs_are_refused_fast_and_normal_patterns_work(self):
+        import time
+        (self.ws / "a.txt").write_text("a" * 1999 + "!\nTODO aqui\n")
+        for bomb in (r"(a+)+$", r"(.*)*x", r"(\w+\s?)*$", r"(x{1,})+", r"(a*b*)*c"):
+            start = time.time()
+            out = agent.run_tool(self.ws, "search", {"pattern": bomb})
+            self.assertIn("quantificador aninhado", out, bomb)
+            self.assertLess(time.time() - start, 1)
+        self.assertIn("longa demais", agent.run_tool(self.ws, "search", {"pattern": "a" * 301}))
+        for ok in (r"TODO|FIXME", r"(foo|bar)+", r"\(a+\)+", r"(\d{3})-(\d{4})"):
+            self.assertNotIn("Erro", agent.run_tool(self.ws, "search", {"pattern": ok}), ok)
+        self.assertIn("a.txt:2: TODO aqui", agent.run_tool(self.ws, "search", {"pattern": "TODO"}))
+
+
 class ListDirTests(Base):
     def setUp(self):
         super().setUp()

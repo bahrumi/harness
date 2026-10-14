@@ -310,11 +310,21 @@ def _glob_match(rel: str, name: str, glob: str) -> bool:
     return False
 
 
+NESTED_QUANTIFIER_RE = re.compile(r"\((?:[^()\\]|\\.)*(?:[+*]|\{\d*,\d*\})(?:[^()\\]|\\.)*\)\s*(?:[+*]|\{\d*,)")
+
+
 def _search(workspace: Path, pattern, path, glob, ignore_case) -> str:
     if not isinstance(pattern, str) or not pattern:
         raise ToolError("pattern não pode ser vazio")
     if glob is not None and not isinstance(glob, str):
         raise ToolError("glob tem de ser um texto")
+    # O `re` não pode ser interrompido: um padrão com backtracking explosivo travaria a sessão. Recusa o caso clássico
+    # (grupo com quantificador repetido de novo: (a+)+, (.*)*, (\w+\s?)*) e padrões longos demais.
+    if len(pattern) > 300:
+        raise ToolError("expressão regular longa demais (máximo 300 caracteres)")
+    if NESTED_QUANTIFIER_RE.search(pattern):
+        raise ToolError("expressão regular com quantificador aninhado (ex.: (a+)+): pode travar a busca. "
+                        "Simplifique, por exemplo trocando (x+)+ por x+")
     try:
         rx = re.compile(pattern, re.I if ignore_case in (True, "true", "True", 1) else 0)
     except re.error as e:

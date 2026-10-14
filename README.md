@@ -81,6 +81,7 @@ Um modelo pequeno que reescreve o arquivo inteiro com `write_file` a cada ajuste
 - **Privacidade:** as quatro passam pelo mesmo confinamento à pasta e pelo `agent.protected_paths`: nada de `sessions/`, `profiles/`, `system_prompt.md` e `settings.json` aparece no `search` nem no `list_dir` (nem o nome), mesmo que a pasta da sessão os contenha.
 
 As tools de arquivo ficam restritas ao workspace (`./workspace`; numa sessão, à pasta da sessão). **`run_command` não é um sandbox:** o comando roda com as suas permissões e só começa no workspace. Por isso a confirmação vem ligada; só use `AUTO_APPROVE=1` dentro de um container/VM.
+- O `search` recusa regex com quantificador aninhado (`(a+)+`, `(.*)*`) e regex com mais de 300 caracteres. O `re` do Python não pode ser interrompido, e um padrão desses travaria a sessão com a CPU a 100%.
 
 ## Internet
 
