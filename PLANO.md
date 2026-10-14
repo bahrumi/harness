@@ -12,7 +12,7 @@ Status: ✅ feito · 🔄 em andamento · ⏳ pendente
 | E3 | Sessões na interface (barra lateral) | ✅ |
 | E4 | AGENTS.md (memória do projeto, por pasta) | ✅ |
 | E5 | Ferramentas de código (`edit_file`, `search`, leitura por linhas) | ✅ |
-| E6 | Qualidade do texto (amostragem, eco de marcas, repetição, remover o corretor) + vigia de desconexão | ⏳ |
+| E6 | Qualidade do texto (amostragem, eco de marcas, repetição, remover o corretor) + vigia de desconexão | ✅ |
 | E7 | Painel de configurações (cabeçalho limpo) | ⏳ |
 | E8 | Sandbox com Docker para `run_command` (opcional) | ⏳ |
 
@@ -27,7 +27,7 @@ Status: ✅ feito · 🔄 em andamento · ⏳ pendente
 - **Falhar fechado.** Se a proteção (o Tor, por exemplo) não estiver disponível, a operação falha com uma mensagem clara. Nunca cai para um caminho menos privado sem avisar.
 - Dados do usuário (histórico, perfis, prompt) ficam em arquivos locais, fora do git, e fora do alcance das ferramentas do modelo.
 
-**Contexto do projeto.** Agente local que conversa com um modelo do Ollama (Qwen3 8B numa RTX 4060 Ti de 8 GB, contexto de 8192 tokens). O backend é Python **só com a stdlib** (`server.py` HTTP + SSE, `agent.py` loop de agente e tools, `context.py` compactação do contexto, `web.py` internet, `profiles.py`, `reviewer.py`, `validator.py`, `systemprompt.py`). O frontend é um único `static/index.html` com JS puro, mais `static/markdown.js`. Leia o `README.md` antes de começar: ele descreve cada comportamento.
+**Contexto do projeto.** Agente local que conversa com um modelo do Ollama (Qwen3 8B numa RTX 4060 Ti de 8 GB, contexto de 8192 tokens). O backend é Python **só com a stdlib** (`server.py` HTTP + SSE, `agent.py` loop de agente e tools, `context.py` compactação do contexto, `web.py` internet, `profiles.py`, `settings.py`, `validator.py`, `systemprompt.py`). O frontend é um único `static/index.html` com JS puro, mais `static/markdown.js`. Leia o `README.md` antes de começar: ele descreve cada comportamento.
 
 **Convenções**
 - Sem dependências novas, nem no Python nem no front (nada de CDN).
@@ -82,7 +82,7 @@ Status: ✅ feito · 🔄 em andamento · ⏳ pendente
 - `GET /api/sessions/<id>`: devolve `meta` e o histórico.
 - `PUT /api/sessions/<id>` com `{title}`: renomeia.
 - `DELETE /api/sessions/<id>`: apaga a sessão, **nunca a pasta**.
-- `POST /api/sessions/<id>/chat` com `{message, profile, bypass, review, think}`: devolve o mesmo stream SSE de hoje.
+- `POST /api/sessions/<id>/chat` com `{message, profile, bypass, think}` (o `review` da época do revisor é ignorado desde a E6): devolve o mesmo stream SSE de hoje.
   - O servidor acrescenta a mensagem do usuário ao histórico e roda o `run_turn` com a pasta da sessão como workspace.
   - Grava cada mensagem completa assim que ela é emitida.
   - No fim, ou se o cliente desconectar ("Parar" ou troca de sessão), remove chamadas de tool sem resultado (a lógica do `trimIncomplete` passa para o servidor).
@@ -205,9 +205,14 @@ Status: ✅ feito · 🔄 em andamento · ⏳ pendente
 - **Amostragem guardada no servidor**, no `settings.json` da etapa T, com a API `/api/settings`, valendo para todas as abas. O padrão é "não enviar nada", que usa o que o Modelfile define. Valores fora da faixa dão 400.
 - **Vigia de desconexão** (pendência da E3): durante o pedido, uma thread consulta o `_client_gone` e, se o navegador saiu, encerra a leitura do Ollama. A desconexão conta como "Parar" (a pergunta fica no histórico), não como erro.
 
+**Como ficou (decisões além do texto acima):**
+- `sampling` no `settings.json`: objeto com as chaves opcionais `temperature` (0–2), `top_p` (0–1), `top_k` (inteiro 1–200), `min_p` (0–1), `presence_penalty` (0–2), `repeat_penalty` (0,5–2) e `repeat_last_n` (inteiro −1–8192). Ausente ou `null` = não manda. O `PUT` substitui o objeto inteiro; booleanos, textos, NaN/infinito e frações em chave inteira (`20.0` incluído) dão 400; `sampling: null` também dá 400 (para zerar, `{}`). No arquivo editado à mão, uma chave inválida é ignorada sozinha. `GET /api/settings` traz também `sampling_presets` (`think` e `no_think`, as recomendações da Qwen) para a E7. A amostragem é lida uma vez por pedido e vai no `options` antes do `num_ctx` (que sempre vence); `min_p` entrou além da lista original.
+- Filtro de eco em `context.strip_echo`, aplicado no `run_turn` logo depois do `strip_think` (vale para as mensagens com tool calls também). Além das marcas pedidas, remove `[Nota do sistema: ...]` e `[Mensagens anteriores da conversa foram omitidas ...]`, que o harness também insere. Linha a linha, fora de blocos cercados (um bloco sem fechamento vai até o fim); o cabeçalho "Estado do pedido atual" leva junto as linhas que o `state_block` gera logo abaixo. Os `delta` do streaming não são filtrados: a marca pode aparecer por um instante, até o evento `message` redesenhar o balão com o texto limpo.
+- Revisor removido: o evento `status` ficou sem emissor no servidor, mas o cliente mantém o tratamento genérico (a linha de status também mostra "Pensando…" e as pesquisas). A chave `harness-review` é apagada do `localStorage` ao carregar. O Ollama falso dos e2e responde às chamadas estruturadas com `structured_reply` (padrão `{}`, que o validador lê como "unsure").
+- Vigia: thread `harness-vigia` por pedido, conferindo o `_client_gone` a cada 0,5 s e terminando (com `join`) junto com o pedido. O corte usa um `OllamaLink` por pedido: o opener do Ollama tem handlers HTTP/HTTPS que, no `connect()` de cada conexão, registram o socket (atributo público `conn.sock`, nada privado) no link; o vigia faz `shutdown(SHUT_RDWR)` nele, o que acorda tanto a espera pelos cabeçalhos quanto a leitura do corpo. Depois do corte, o stream levanta `Disconnected` (inclusive se o corte parecer um fim normal do corpo), e qualquer erro do `run_turn` com o vigia disparado é tratado como desconexão: sem evento `error`, `failed=False`, a pergunta fica. Se o `ollama_open` for trocado por algo sem esse `connect()` (testes), não há corte e vale o comportamento antigo. A espera de aprovação também olha o sinal do vigia. Um `run_command` em execução não é morto: termina no timeout dele, e a próxima chamada ao modelo já levanta `Disconnected`.
+
 ## Pendências encontradas nas revisões
 
-- **Detecção de desconexão durante silêncio do Ollama** (vai para a E6). O servidor só percebe que o navegador saiu quando escreve o próximo evento, ou durante uma aprovação pelo `_client_gone`. Se o Ollama passar muito tempo sem mandar nada (carregando o modelo, por exemplo), a sessão fica ocupada esse tempo todo. A solução é um vigia que consulte o `_client_gone` e encerre o pedido. Atenção: a desconexão deve contar como "Parar" (a pergunta fica no histórico), e não como erro.
 - **Corrida ao criar a primeira sessão com duas abas abertas.** A migração e a criação automática não têm trava, então cada aba pode criar a sua sessão.
 
 ## E7. Painel de configurações

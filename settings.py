@@ -2,6 +2,7 @@
 
   tor           pesquisas, leitura de páginas e imagens pelo Tor (padrão: ligado; TOR=0 muda o padrão)
   tor_commands  run_command sob torsocks quando o Tor está ligado (padrão: desligado)
+  sampling      opções de amostragem mandadas ao Ollama no chat (padrão: {} = não manda nada, vale o Modelfile)
 
 O arquivo é lido a cada uso (pode ser editado à mão); campos ausentes ou inválidos no arquivo valem o padrão.
 """
@@ -12,10 +13,60 @@ import threading
 from pathlib import Path
 
 KEYS = ("tor", "tor_commands")
+# chave -> (mínimo, máximo, só inteiro)
+SAMPLING = {
+    "temperature": (0, 2, False),
+    "top_p": (0, 1, False),
+    "top_k": (1, 200, True),
+    "min_p": (0, 1, False),
+    "presence_penalty": (0, 2, False),
+    "repeat_penalty": (0.5, 2, False),
+    "repeat_last_n": (-1, 8192, True),
+}
+# Recomendações da Qwen para o Qwen3 (para a interface oferecer como atalho; nada disso é aplicado sozinho).
+SAMPLING_PRESETS = {
+    "think": {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "min_p": 0},
+    "no_think": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0},
+}
 
 
 class SettingsError(Exception):
     pass
+
+
+def _sampling_value(key, v):
+    """Valor validado, ou SettingsError. None = não mandar (vale o Modelfile)."""
+    lo, hi, integer = SAMPLING[key]
+    if v is None:
+        return None
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or (integer and not isinstance(v, int)):
+        raise SettingsError(f"sampling.{key} precisa ser {'um número inteiro' if integer else 'um número'} (ou null)")
+    if not lo <= v <= hi:
+        raise SettingsError(f"sampling.{key} precisa estar entre {lo} e {hi}")
+    return v
+
+
+def parse_sampling(value) -> dict:
+    """Valida o objeto `sampling` inteiro; chaves com null somem (não são mandadas)."""
+    if not isinstance(value, dict):
+        raise SettingsError("sampling precisa ser um objeto")
+    unknown = [k for k in value if k not in SAMPLING]
+    if unknown:
+        raise SettingsError(f"opção de amostragem desconhecida: {', '.join(map(str, unknown))}")
+    out = {k: _sampling_value(k, v) for k, v in value.items()}
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def _sampling_from_file(value) -> dict:
+    """Do arquivo (pode ter sido editado à mão): o que for inválido é ignorado, chave por chave."""
+    out = {}
+    for k, v in (value.items() if isinstance(value, dict) else ()):
+        try:
+            if k in SAMPLING and _sampling_value(k, v) is not None:
+                out[k] = v
+        except SettingsError:
+            pass
+    return out
 
 
 class Settings:
@@ -32,7 +83,9 @@ class Settings:
             data = {}
         if not isinstance(data, dict):
             data = {}
-        return {k: data[k] if isinstance(data.get(k), bool) else self.defaults[k] for k in KEYS}
+        out = {k: data[k] if isinstance(data.get(k), bool) else self.defaults[k] for k in KEYS}
+        out["sampling"] = _sampling_from_file(data.get("sampling"))
+        return out
 
     def get(self) -> dict:
         return self._read()
@@ -45,14 +98,21 @@ class Settings:
     def tor_commands(self) -> bool:
         return self._read()["tor_commands"]
 
+    @property
+    def sampling(self) -> dict:
+        return self._read()["sampling"]
+
     def update(self, changes) -> dict:
         if not isinstance(changes, dict):
             raise SettingsError("corpo inválido (esperava um objeto JSON)")
-        unknown = [k for k in changes if k not in KEYS]
+        unknown = [k for k in changes if k not in KEYS and k != "sampling"]
         if unknown:
             raise SettingsError(f"configuração desconhecida: {', '.join(map(str, unknown))}")
+        changes = dict(changes)
         for k, v in changes.items():
-            if not isinstance(v, bool):
+            if k == "sampling":
+                changes[k] = parse_sampling(v)          # substitui o objeto inteiro
+            elif not isinstance(v, bool):
                 raise SettingsError(f"{k} precisa ser true ou false")
         with self._lock:
             data = {**self._read(), **changes}

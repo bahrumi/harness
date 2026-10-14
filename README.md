@@ -49,7 +49,7 @@ profiles/Luna/model.txt         (opcional) modelo do Ollama que este perfil usa;
 - Escreva em `personality.md` como o modelo deve tratar você, trejeitos e preferências. Ele é anexado **depois** do prompt fixo, numa seção que diz que ela define só o tom e o estilo e que as regras de trabalho prevalecem. Ou seja, uma personalidade não consegue desligar a confirmação de comandos nem as outras regras.
 - O seletor no topo escolhe o perfil ativo (ou "Sem perfil": só o prompt fixo). **Perfis…** abre o gerenciador: criar, editar (foto com editor de recorte: arrastar, zoom, girar; e a personalidade), usar e excluir. O nome do perfil é o nome da pasta e não muda depois.
 - O servidor lê `personality.md` a cada mensagem: dá para editar o arquivo no seu editor de texto e vale na hora, sem reiniciar. Trocar de perfil no meio da conversa vale para as próximas respostas; o histórico anterior continua como estava.
-- **Modelo por perfil:** no editor do perfil há o campo **Modelo do Ollama**, com a lista dos modelos instalados (via `/api/models`, que consulta o `/api/tags` do Ollama). Vazio usa o padrão. Se o nome digitado não estiver instalado, a UI mostra o comando exato (`ollama pull <nome>`). O modelo do perfil ativo aparece no cabeçalho e vale para o chat; o revisor de português e o validador do modo bypass usam o **mesmo** modelo do chat (senão o Ollama trocaria de modelo a cada chamada e, com 8 GB de VRAM, não cabem dois), a menos que você defina `VALIDATOR_MODEL` de propósito. Nomes aceitos: letras, números e `. : / @ + - _` (ex.: `qwen3:8b`, `hf.co/usuario/repo:Q4_K_M`). Dá para editar o `model.txt` à mão.
+- **Modelo por perfil:** no editor do perfil há o campo **Modelo do Ollama**, com a lista dos modelos instalados (via `/api/models`, que consulta o `/api/tags` do Ollama). Vazio usa o padrão. Se o nome digitado não estiver instalado, a UI mostra o comando exato (`ollama pull <nome>`). O modelo do perfil ativo aparece no cabeçalho e vale para o chat; o validador do modo bypass usa o **mesmo** modelo do chat (senão o Ollama trocaria de modelo a cada chamada e, com 8 GB de VRAM, não cabem dois), a menos que você defina `VALIDATOR_MODEL` de propósito. Nomes aceitos: letras, números e `. : / @ + - _` (ex.: `qwen3:8b`, `hf.co/usuario/repo:Q4_K_M`). Dá para editar o `model.txt` à mão.
 - A foto vira uma bolinha de 48px ao lado de cada mensagem da IA (sem foto, a inicial do perfil). O usuário ainda não tem foto.
 - `profiles/` fica fora do git (`.gitignore`), pois tem dados pessoais. Mude a pasta com `PROFILES_DIR`.
 - Quem tinha a foto antiga guardada no navegador: ela é migrada sozinha para um perfil chamado "Assistente".
@@ -132,8 +132,8 @@ Como funciona:
 - **Limites:** é mais lento; alguns sites bloqueiam saídas do Tor ou pedem captcha (o Bing Imagens provavelmente mais que os outros; o DuckDuckGo às vezes); sites `.onion` não são acessados. Uma `SEARXNG_URL` local (`localhost`, rede interna) é recusada com o Tor ligado, porque ela buscaria nos sites direto: use uma instância pública (acessada pelo Tor) ou desligue o modo Tor.
 
 API (todas com a trava de origem):
-- `GET /api/settings` → `{"tor", "tor_commands", "socks", "tor_reachable"}`. `tor_reachable` é só um teste **local** de conexão TCP à porta SOCKS (sem rede).
-- `PUT /api/settings` com `{tor?, tor_commands?}` (booleanos; outro valor ou campo → 400). A escrita é atômica, e o `settings.json` fica fora do alcance das tools de arquivo (o modelo não consegue desligar o Tor).
+- `GET /api/settings` → `{"tor", "tor_commands", "sampling", "sampling_presets", "socks", "tor_reachable"}`. `tor_reachable` é só um teste **local** de conexão TCP à porta SOCKS (sem rede). `sampling` e `sampling_presets`: veja [Amostragem](#amostragem).
+- `PUT /api/settings` com `{tor?, tor_commands?, sampling?}` (`tor`/`tor_commands` booleanos; outro valor ou campo → 400). A escrita é atômica, e o `settings.json` fica fora do alcance das tools de arquivo (o modelo não consegue desligar o Tor).
 - `GET /api/tor/check` → `{"ok", "is_tor", "ip"?, "error"?}`, sempre pelo Tor.
 
 ## Contexto: o que o modelo vê a cada mensagem
@@ -177,13 +177,36 @@ O modelo não tem relógio e responde com a data do treinamento (por isso dizia 
 - Empurrão automático: se a pergunta *parecer* depender de informação atual (heurística por palavras: "atual", "hoje", "presidente", "cotação", "últimas notícias", anos 2023+, "quem é/ganhou"...), o servidor anexa um aviso à pergunta, só na cópia enviada ao modelo, mandando pesquisar com a data de hoje. O histórico guardado não muda. Não há aviso com `WEB=0`.
 - É uma heurística: perguntas atuais sem essas palavras dependem só da regra do prompt, e um modelo de 8B pode ignorá-la às vezes. Como o Ollama não tem como forçar o uso de uma tool, o próximo passo seria uma chamada classificadora ("isto depende de informação atual?") em vez das palavras-chave.
 
-## Revisão de português
+## Qualidade do texto
 
-A opção **Revisar português** (ligada por padrão) faz uma segunda chamada ao modelo depois que ele termina a resposta final. O revisor **não vê a conversa**: só recebe o texto (sem os blocos de código) e procura erros claros, como verbo mal conjugado, falta de concordância, palavra que não existe, frase sem sentido e caracteres chineses no meio do texto. Ele devolve **correções pontuais** (`trecho` → `correção`, com o motivo), e a UI mostra o que mudou num aviso "✎ Português revisado" que abre com o antes e o depois. O histórico guarda o texto já corrigido.
+### Amostragem
 
-Por que correções e não um texto reescrito: um modelo pequeno reescrevendo tudo poderia mudar o sentido ou estragar código, links e tabelas. Uma correção só vale se o trecho existir exatamente uma vez, não estiver em código, link ou URL, e a troca não introduzir links, código ou caracteres CJK. Se o revisor falhar ou responder lixo, o texto segue como estava. Respostas que chamam tools e textos com menos de 40 caracteres não passam pela revisão; textos longos são revisados por partes (até 4).
+As opções de amostragem do chat ficam **no servidor**, em `settings.json` (campo `sampling`), e valem para todas as abas. O padrão é **não mandar nada**: vale o que o Modelfile do modelo define. Cada opção definida vai no `options` da chamada de chat ao Ollama, junto do `num_ctx`. O validador do modo bypass não usa estas opções (continua com temperatura 0). Ainda não há controles na interface (vêm no painel ⚙ da E7): use a API ou edite o arquivo.
 
-Custo: uma chamada extra por resposta (a mais lenta é a leitura do texto). Desligue a opção se quiser respostas mais rápidas. Por padrão usa o mesmo modelo (`VALIDATOR_MODEL` muda isso, mas aí o Ollama recarrega o modelo a cada troca). A revisão só aparece ao vivo, não é restaurada ao recarregar a página. O prompt fixo também pede português do Brasil sem misturar idiomas, para o erro aparecer menos.
+| opção | faixa | o que faz |
+|---|---|---|
+| `temperature` | 0 a 2 | aleatoriedade: mais baixa = mais previsível, mais alta = mais variada (e mais erros) |
+| `top_p` | 0 a 1 | sorteia só entre as palavras mais prováveis que somam essa probabilidade |
+| `top_k` | inteiro 1 a 200 | sorteia só entre as K palavras mais prováveis |
+| `min_p` | 0 a 1 | descarta palavras com probabilidade abaixo dessa fração da mais provável |
+| `presence_penalty` | 0 a 2 | penaliza palavras que já apareceram, para variar o texto |
+| `repeat_penalty` | 0.5 a 2 | penaliza repetições recentes (1 = sem penalidade) |
+| `repeat_last_n` | inteiro −1 a 8192 | quantos tokens para trás a `repeat_penalty` olha (0 = desliga, −1 = o contexto inteiro) |
+
+- `GET /api/settings` devolve `sampling` (só as opções definidas) e `sampling_presets`, as recomendações da Qwen para o Qwen3: **com raciocínio** `{"temperature": 0.6, "top_p": 0.95, "top_k": 20, "min_p": 0}`; **sem raciocínio** `{"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0}`. Os presets não são aplicados sozinhos.
+- `PUT /api/settings` com `{"sampling": {...}}` **substitui o objeto inteiro**. Uma chave ausente ou `null` não é mandada. Chave desconhecida, tipo errado (texto, booleano, fração onde se espera inteiro) ou valor fora da faixa → 400 com a mensagem em português, sem mudar nada. `{"sampling": {}}` volta ao padrão.
+- No arquivo editado à mão, uma opção inválida é ignorada (as outras continuam valendo).
+- **Cuidado com `presence_penalty`:** valores altos (perto de 2) fazem o Qwen misturar idiomas (aparecem palavras em inglês ou caracteres chineses no meio do texto). Se usar, fique num valor moderado.
+
+### Eco das marcas do sistema
+
+O harness insere marcas no contexto que o modelo vê (veja [Contexto](#contexto-o-que-o-modelo-vê-a-cada-mensagem)), e um modelo pequeno às vezes as copia na resposta. Antes de emitir e gravar cada mensagem do assistente (inclusive as intermediárias, que chamam tools), o harness remove, **fora de blocos de código cercados**, as linhas que são essas marcas: `[Ações executadas nesta resposta: ...]`, o cabeçalho `### Pedido atual do usuário ...`, `## Estado do pedido atual (gerado pelo sistema)` com as linhas que ele gera logo abaixo (pedido, lista numerada, avisos), `[Resultado da ferramenta ... que VOCÊ (o assistente) executou: ...]`, `[Aviso do sistema, não escrito pelo usuário: ...]`, `[Nota do sistema: ...]`, `[Mensagens anteriores da conversa foram omitidas ...]` e `Lembrete do sistema: ...`. As linhas em branco que sobram são juntadas. Texto sem nenhuma marca não muda (`context.strip_echo`). Durante o streaming a marca ainda pode aparecer por um instante: o balão é redesenhado com o texto limpo quando a mensagem termina.
+
+### Fechamento das respostas
+
+O prompt padrão pede um fechamento curto só quando houve uma tarefa com ações (o resultado e como usar). Em conversa simples, a resposta vai direto, sem resumo nem frase de encerramento padrão, e sem repetir frases de respostas anteriores.
+
+O antigo **revisor de português** (uma segunda chamada ao modelo que corrigia a resposta final) foi removido. Clientes antigos que ainda mandam `review` no chat são aceitos; o campo é ignorado.
 
 ## Markdown e imagens
 
@@ -235,7 +258,7 @@ Como no Claude Code, a interface trabalha com **sessões**: cada uma é uma conv
 - **Nova sessão**: título opcional (sem título, ela ganha o começo da primeira mensagem) e a pasta: **pasta nova** em `WORKSPACE/` (padrão; o nome vem do título) ou **uma pasta sua**, com sugestões das pastas já usadas. A pasta precisa ser um caminho absoluto ou começar com `~`, e não pode ser `/` nem a sua pasta pessoal inteira; se não existir, é criada. Os erros aparecem no próprio diálogo.
 - **Cabeçalho**: o título e a pasta da sessão aberta.
 - **Sessão aberta**: fica guardada no navegador (`localStorage`, chave `harness-session`) e é reaberta ao recarregar a página. Se ela não existir mais, abre a mais recente; se não houver nenhuma sessão, uma é criada sozinha (pasta nova) para você poder digitar direto.
-- **Trocar de sessão durante um pedido** interrompe o pedido: nada dele aparece na outra sessão. O servidor percebe a desconexão em segundos (inclusive se um comando estiver esperando aprovação, que é negada), grava o que já estava completo e libera a sessão. Ao voltar para uma sessão que ainda está terminando, um aviso aparece e a conversa é recarregada quando ela ficar livre.
+- **Trocar de sessão durante um pedido** interrompe o pedido: nada dele aparece na outra sessão. O servidor percebe a desconexão em segundos (inclusive se um comando estiver esperando aprovação, que é negada, ou se o Ollama estiver em silêncio carregando o modelo; veja o vigia em [Sessões (API)](#sessões-api)), grava o que já estava completo e libera a sessão. Ao voltar para uma sessão que ainda está terminando, um aviso aparece e a conversa é recarregada quando ela ficar livre.
 - **Uma sessão, um pedido por vez:** se a mesma sessão estiver aberta em outra aba e processando um pedido, enviar nesta mostra "Esta sessão já está processando um pedido (talvez em outra aba)" e devolve o texto para a caixa. Logo depois de um **Parar**, a interface espera alguns segundos pelo servidor antes de reenviar.
 - **Outras abas:** ao voltar para a janela, a lista é atualizada e, se a sessão aberta mudou em outra aba, a conversa é recarregada.
 - **Migração:** quem usava a versão anterior tinha a conversa no `localStorage` (`harness-agent-history`). Se ela existir e o servidor ainda não tiver nenhuma sessão, a interface cria a sessão **"Conversa importada"** com essa conversa (pasta nova), abre e apaga a chave do navegador.
@@ -255,6 +278,8 @@ Como o CLAUDE.md/AGENTS.md de outros agentes: um arquivo `AGENTS.md` na **raiz d
 ## Sessões (API)
 
 As ferramentas de arquivo nunca alcançam os dados privados do harness (`sessions/`, `profiles/`, `system_prompt.md`), mesmo que a pasta da sessão os contenha, por exemplo ao abrir a própria pasta do harness como sessão. Se a conexão do navegador cair enquanto um comando espera aprovação (Parar, troca de sessão, aba fechada), o servidor nega a aprovação em segundos e libera a sessão.
+
+**Vigia de desconexão.** Durante cada pedido, uma thread do servidor confere a cada 0,5 s se o navegador ainda está conectado. Se ele saiu, o vigia corta a conexão com o Ollama em andamento (um `shutdown` no socket, que acorda a leitura bloqueada), mesmo que o Ollama ainda não tenha mandado nada (carregando o modelo, lendo um prompt longo). Isso conta como **Parar**: a pergunta e as mensagens completas ficam no histórico, sem evento de erro. Um `run_command` que já está rodando não é morto: termina no timeout dele e o pedido acaba logo depois. O vigia termina junto com o pedido.
 
 Como no Claude Code, cada **sessão** é uma conversa ligada a uma **pasta de trabalho**, e o histórico vive no servidor. A interface usa esta API (veja [Sessões na interface](#sessões-na-interface)); o `POST /api/chat` sem estado continua existindo, por compatibilidade.
 
@@ -284,12 +309,12 @@ sessions/20261013-205012-ab12cd/history.json   lista de mensagens no formato do 
 | `GET /api/sessions/<id>` | | `{"meta", "history"}`; 404 se não existe |
 | `PUT /api/sessions/<id>` | `{title}` | renomeia (uma linha, até 120 caracteres; vazio = título automático no próximo pedido) |
 | `DELETE /api/sessions/<id>` | | apaga a sessão; 409 se houver pedido em andamento |
-| `POST /api/sessions/<id>/chat` | `{message, profile?, bypass?, review?, think?, model?}` | o mesmo stream SSE do `/api/chat` |
+| `POST /api/sessions/<id>/chat` | `{message, profile?, bypass?, think?, model?}` | o mesmo stream SSE do `/api/chat` (`review`, de clientes antigos, é ignorado) |
 
 O `history` do `POST /api/sessions` serve só para importar a conversa antiga do navegador: precisa ser uma lista de mensagens com `role` `user`, `assistant` ou `tool` e `content` texto, até 2 MB.
 
 **Como o chat de uma sessão grava o histórico.**
-- O servidor carrega o histórico, acrescenta a mensagem do usuário e grava antes de chamar o modelo, que roda com a pasta da sessão como workspace. Perfil, modelo, raciocínio, revisão, bypass, aprovação de comandos e sudo funcionam igual ao `/api/chat` (é o mesmo código).
+- O servidor carrega o histórico, acrescenta a mensagem do usuário e grava antes de chamar o modelo, que roda com a pasta da sessão como workspace. Perfil, modelo, raciocínio, bypass, aprovação de comandos e sudo funcionam igual ao `/api/chat` (é o mesmo código).
 - **Gravação incremental:** cada mensagem completa (resposta do assistente, chamada de tool, resultado de tool) é gravada **antes** de ir para o cliente. Se o navegador fechar a conexão ("Parar", troca de sessão, aba fechada), o que já terminou está salvo.
 - **No fim** (inclusive numa desconexão ou erro), sai do fim do histórico qualquer chamada de tool sem todos os resultados, como o navegador já fazia. Se o pedido terminou com erro sem nenhuma mensagem completa, a pergunta também sai (pergunta sem resposta não fica no contexto). Uma desconexão não conta como erro: a pergunta fica.
 - Se a sessão não tem título, ela ganha o começo da primeira mensagem (até 60 caracteres, numa linha).
@@ -297,19 +322,21 @@ O `history` do `POST /api/sessions` serve só para importar a conversa antiga do
 
 ## Configuração (variáveis de ambiente)
 
-`OLLAMA_URL` (`http://localhost:11434`), `MODEL` (`qwen3:8b`), `NUM_CTX` (`8192`), `THINK` (`1`; `0` desliga o raciocínio), `WORKSPACE` (`./workspace`; também é onde nascem as pastas novas de sessão), `PROFILES_DIR` (`./profiles`), `SESSIONS_DIR` (`./sessions`), `AUTO_APPROVE` (`0`), `VALIDATOR_MODEL` (= `MODEL`), `WEB` (`1`), `SEARXNG_URL`, `TOR` (`1`; `0` deixa o modo Tor desligado por padrão), `TOR_SOCKS` (`127.0.0.1:9050`), `SETTINGS_FILE` (`./settings.json`), `HOST`, `PORT`.
+`OLLAMA_URL` (`http://localhost:11434`), `MODEL` (`qwen3:8b`), `NUM_CTX` (`8192`), `THINK` (`1`; `0` desliga o raciocínio), `WORKSPACE` (`./workspace`; também é onde nascem as pastas novas de sessão), `PROFILES_DIR` (`./profiles`), `SESSIONS_DIR` (`./sessions`), `AUTO_APPROVE` (`0`), `VALIDATOR_MODEL` (= `MODEL`), `WEB` (`1`), `SEARXNG_URL`, `TOR` (`1`; `0` deixa o modo Tor desligado por padrão), `TOR_SOCKS` (`127.0.0.1:9050`), `SETTINGS_FILE` (`./settings.json`: Tor e amostragem), `HOST`, `PORT`.
 
 `NUM_CTX` importa: o padrão do Ollama é 4096 tokens, pouco para loops de agente. Em 8 GB de VRAM, 12288 com o Qwen3 8B Q4 já joga parte do modelo na CPU (confira a coluna `PROCESSOR` do `ollama ps`, o ideal é `100% GPU`), por isso o padrão é 8192. Com `OLLAMA_FLASH_ATTENTION=1` e `OLLAMA_KV_CACHE_TYPE=q8_0` no serviço do Ollama dá para subir o contexto.
 
 ## Testes
 
 ```bash
-python3 -m unittest discover -s tests   # backend (tools, agente, perfis, sessões, servidor, AGENTS.md)
+python3 -m unittest discover -s tests   # backend (tools, agente, perfis, sessões, servidor, AGENTS.md, qualidade do texto)
 node --test tests/markdown.test.mjs      # renderizador de Markdown
 ```
 
 Os testes e2e (`tests/e2e/`) sobem o servidor com um Ollama falso programável (`tests/e2e/fixture.py`) e dirigem a interface num Chromium real. Entram no `unittest discover` acima, mas precisam de `pip install playwright` e de um Chromium (`playwright install chromium`, ou um já instalado: o fixture usa `/opt/pw-browsers/chromium` quando existir). Sem o pacote `playwright`, são pulados.
 
 As sessões na interface (`tests/e2e/test_sessions_ui.py`) são testadas de ponta a ponta: criar (pasta nova, pasta informada e erro de pasta inválida), mensagens indo para o `history.json` certo, renomear, excluir mantendo a pasta, troca de sessão no meio de um pedido lento, recarregar a página, migração do `localStorage` antigo, criação automática, 409 com duas abas e a gaveta em tela estreita.
+
+A qualidade do texto e o vigia (`tests/test_quality.py`) são testados com o Ollama falso: as opções de amostragem que chegam ao Ollama (e as que não chegam ao validador), o filtro de eco no que é emitido e gravado, e um Ollama que fica 15 s calado (antes e depois dos cabeçalhos) enquanto o cliente desconecta: a sessão tem de ficar livre em poucos segundos, com a pergunta no histórico e sem thread do vigia sobrando.
 
 O modo Tor é testado sem Tor de verdade (`tests/test_tor.py` e `tests/e2e/test_tor_ui.py`): um servidor SOCKS5 falso local registra o handshake e encaminha tudo para um site de teste, e os testes falham se houver DNS local para o site ou qualquer conexão fora do SOCKS. O fixture dos e2e começa com o Tor desligado (`settings.json` temporário).

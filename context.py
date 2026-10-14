@@ -213,3 +213,52 @@ def fit_context(msgs, tools, num_ctx: int):
             msgs[last_tools[-1]]["content"] = _clip(msgs[last_tools[-1]].get("content") or "", 3000)
         msgs[cur]["content"] = _clip(msgs[cur].get("content") or "", 6000)
     return msgs, True
+
+
+# Filtro de eco: modelos pequenos às vezes copiam para a resposta as marcas que o harness insere no contexto
+# (resumo de ações, cabeçalho do pedido atual, estado do pedido, autoria dos resultados, avisos e lembretes).
+# Essas linhas saem da resposta antes de ela ser emitida e gravada; blocos de código cercados ficam intactos.
+FENCE_SPLIT_RE = re.compile(r"(^[ \t]*```.*?(?:^[ \t]*```[^\n]*$|\Z))", re.S | re.M)
+ECHO_LINE_RE = re.compile(
+    r"^\s*(?:"
+    r"\[Ações executadas nesta resposta\b"
+    r"|#{1,6}\s*Pedido atual do usuário\b|Pedido atual do usuário \(responda a ESTE"
+    r"|\[Resultado da ferramenta \S+ que VOCÊ \(o assistente\)"
+    r"|\[Aviso do sistema, não escrito pelo usuário\b"
+    r"|\[Nota do sistema:"
+    r"|\[Mensagens anteriores da conversa foram omitidas\b"
+    r"|Lembrete do sistema:"
+    r")", re.I)
+STATE_HEAD_RE = re.compile(r"^\s*(?:#{1,6}\s*)?Estado do pedido atual \(gerado pelo sistema\)\s*$", re.I)
+# linhas que o state_block escreve logo depois do cabeçalho
+STATE_LINE_RE = re.compile(
+    r"^\s*(?:Pedido: \"|Ações que você já executou neste pedido|\d+\. .*→ (?:ok|FALHOU|sem resultado)"
+    r"|Não repita uma ação que já falhou|Continue a partir daqui)")
+
+
+def _strip_echo_prose(text: str) -> str:
+    out, in_state = [], False
+    for line in text.split("\n"):
+        if in_state and STATE_LINE_RE.match(line):
+            continue
+        in_state = False
+        if STATE_HEAD_RE.match(line):
+            in_state = True
+            continue
+        if not ECHO_LINE_RE.match(line):
+            out.append(line)
+    return "\n".join(out)
+
+
+def strip_echo(text: str) -> str:
+    """Remove da resposta do modelo as linhas que imitam marcas do sistema (fora de blocos de código cercados) e
+    junta as linhas em branco que sobrarem. Texto sem nenhuma marca volta igual."""
+    if not text:
+        return text
+    parts = FENCE_SPLIT_RE.split(text)
+    cleaned = [_strip_echo_prose(p) if i % 2 == 0 else p for i, p in enumerate(parts)]
+    if cleaned == parts:
+        return text
+    for i in range(0, len(cleaned), 2):
+        cleaned[i] = re.sub(r"\n[ \t]*\n(?:[ \t]*\n)+", "\n\n", cleaned[i])
+    return "".join(cleaned).strip()

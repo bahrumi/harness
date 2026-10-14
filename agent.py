@@ -19,7 +19,7 @@ from pathlib import Path
 
 import agentsmd
 import web
-from context import _collect_actions, _last_user, attribute_tool_results, compact_history, estimate_tokens, fit_context, state_block
+from context import _collect_actions, _last_user, attribute_tool_results, compact_history, estimate_tokens, fit_context, state_block, strip_echo
 from concurrent.futures import ThreadPoolExecutor
 
 MAX_OUTPUT = 8000
@@ -701,7 +701,7 @@ Como trabalhar:
 - Memória do projeto: se a pasta tiver um AGENTS.md, as suas anotações aparecem no fim deste prompt; leia a seção que importa antes de começar. Quando descobrir algo DURADOURO sobre o projeto (como compilar, rodar e testar, a estrutura, decisões e convenções, preferências do usuário para este projeto, pendências), anote com project_notes: itens curtos, sem duplicar, sem coisas passageiras. NUNCA anote senhas, tokens, chaves, dados pessoais ou conteúdo sensível. Se uma anotação estiver errada ou velha, corrija o arquivo.
 - Se uma busca falhar ou vier vazia, tente de novo com outros termos (até 3 tentativas) antes de desistir. As tentativas ficam ocultas para o usuário, então não precisa comentá-las.
 - Escreva em português do Brasil (a menos que o usuário peça outro idioma), com frases curtas e naturais, verbos conjugados e concordância corretos. Nunca misture idiomas, em especial caracteres chineses ou japoneses no meio do texto. Releia a resposta antes de enviar.
-- Ao terminar, responda em poucas linhas o que foi feito e como usar."""
+- Ao terminar uma tarefa com ações, diga em poucas palavras o resultado e como usar. Em conversa simples, responda direto, sem resumo nem frase de encerramento padrão. Não repita frases de respostas anteriores."""
 
 
 WEEKDAYS = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo"]
@@ -790,7 +790,7 @@ def gives_work_back(text: str) -> bool:
     return False
 
 
-def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 25, tools=None, personality=None, reviewer=None, num_ctx: int = 8192, system_template=None):
+def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 25, tools=None, personality=None, num_ctx: int = 8192, system_template=None):
     """Roda um turno do agente.
 
     history  mensagens anteriores (user/assistant/tool)
@@ -799,7 +799,6 @@ def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 2
     approve  callable(nome, args) -> (permitido, motivo, senha_sudo), chamado antes de tools em NEEDS_APPROVAL
     tools    lista de tools oferecidas ao modelo (padrão: todas)
     personality  texto de personalidade do perfil escolhido (opcional); é a única parte do perfil que o modelo recebe
-    reviewer     callable(texto) -> (texto_revisado, correções); revisa o português da resposta final (opcional)
     num_ctx      janela de contexto do modelo, em tokens: a conversa é compactada para caber nela
     system_template  prompt de sistema personalizado pelo usuário (padrão: DEFAULT_SYSTEM_PROMPT)
     """
@@ -832,21 +831,12 @@ def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 2
             calls += m.get("tool_calls") or []
 
         text_calls = []
-        content = strip_think(content)
+        content = strip_echo(strip_think(content))       # o modelo às vezes imita as marcas do harness
         if "show_image" in offered:
             content = normalize_image_tags(content)
         if not calls:
             content, text_calls = extract_text_calls(content, offered)
             calls = text_calls
-        if not calls and reviewer and len(content.strip()) >= 40:
-            emit({"type": "status", "text": "Revisando o português…"})
-            try:
-                revised, edits = reviewer(content)
-            except Exception:
-                revised, edits = content, []
-            if edits:
-                emit({"type": "review", "edits": edits})
-                content = revised
         # Uma tool por passo: o modelo precisa ver o resultado de uma (ex.: o build) antes de decidir a próxima.
         skipped = len(calls) - 1 if calls else 0
         calls = calls[:1]

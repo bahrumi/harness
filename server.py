@@ -7,13 +7,13 @@ Sem dependências externas. Configuração por variáveis de ambiente:
   THINK         0 desliga o raciocínio por padrão; a UI manda o escolhido a cada mensagem (padrão: 1)
   WORKSPACE     pasta das tools no /api/chat sem estado e onde nascem as pastas novas de sessão (padrão: ./workspace)
   AUTO_APPROVE  1 executa comandos sem pedir confirmação (padrão: 0)
-  VALIDATOR_MODEL modelo do modo bypass e do revisor de português (padrão: o mesmo de MODEL)
+  VALIDATOR_MODEL modelo do validador do modo bypass (padrão: o mesmo de MODEL)
   WEB           0 desliga as tools de internet (padrão: 1)
   SEARXNG_URL   usa uma instância SearXNG na busca, em vez do DuckDuckGo
   PROFILES_DIR  pasta dos perfis       (padrão: ./profiles)
   SESSIONS_DIR  pasta das sessões (histórico e pasta de cada conversa) (padrão: ./sessions)
   SYSTEM_PROMPT_FILE  prompt de sistema personalizado (padrão: ./system_prompt.md; sem o arquivo vale o padrão do projeto)
-  SETTINGS_FILE configurações (Tor) gravadas pela interface (padrão: ./settings.json)
+  SETTINGS_FILE configurações (Tor, amostragem) gravadas pela interface (padrão: ./settings.json)
   TOR           0 deixa o modo Tor desligado por padrão (padrão: 1, ligado; o settings.json vence)
   TOR_SOCKS     porta SOCKS do Tor     (padrão: 127.0.0.1:9050)
   HOST / PORT   onde servir            (padrão: 127.0.0.1:8000)
@@ -35,11 +35,10 @@ import agentsmd
 import web
 import agent as agent_module
 from agent import DEFAULT_SYSTEM_PROMPT, available_tools, run_turn, uses_sudo
-from reviewer import review_text
 from systemprompt import SystemPrompt, SystemPromptError
 from profiles import KEEP, Profiles, ProfileError
 from sessions import SessionBusy, SessionError, SessionNotFound, Sessions
-from settings import Settings, SettingsError
+from settings import SAMPLING_PRESETS, Settings, SettingsError
 from validator import validate_command
 
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434").rstrip("/")
@@ -70,21 +69,100 @@ LOOPBACK = ("127.0.0.1", "localhost", "::1")
 APPROVAL_TIMEOUT = 300
 
 pending = {}  # id -> {"event": Event, "allow": bool}
+WATCH_INTERVAL = 0.5          # de quanto em quanto tempo o vigia confere se o navegador ainda está lá
+
+
+class Disconnected(Exception):
+    """O navegador saiu e o vigia cortou a conversa com o Ollama: conta como "Parar", não como erro."""
+
+
+class OllamaLink:
+    """Liga um pedido à conexão com o Ollama aberta no momento, para o vigia poder cortá-la de outra thread.
+
+    O corte é um shutdown(SHUT_RDWR) no socket: um close() sozinho não acorda um recv() bloqueado em outra thread.
+    O socket vem do `connect()` da própria conexão HTTP (atributo público `sock`), sem atributos privados; se a
+    conexão não for desse tipo (ex.: um teste trocou o `ollama_open`), o corte não acontece e o pedido termina
+    quando o próximo pedaço chegar ou a escrita para o navegador falhar, como antes."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._socks = []
+        self.cancelled = False
+
+    def attach(self, sock):
+        with self._lock:
+            self._socks.append(sock)
+            if self.cancelled:
+                self._shutdown(sock)
+
+    def clear(self):
+        """Fim de uma chamada ao Ollama: as conexões dela já foram fechadas."""
+        with self._lock:
+            self._socks.clear()
+
+    def cancel(self):
+        with self._lock:
+            self.cancelled = True
+            for sock in self._socks:
+                self._shutdown(sock)
+
+    @staticmethod
+    def _shutdown(sock):
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:            # já fechado
+            pass
+
+
+class _LinkedHandlerMixin:
+    """Registra o socket de cada conexão ao Ollama no OllamaLink do pedido (`req.ollama_link`), logo no connect():
+    assim o vigia corta também a espera pelos cabeçalhos (o Ollama carregando o modelo, um prompt longo)."""
+
+    def do_open(self, http_class, req, **kw):
+        link = getattr(req, "ollama_link", None)
+        if link is None:
+            return super().do_open(http_class, req, **kw)
+
+        def factory(host, **args):
+            conn = http_class(host, **args)
+            connect = conn.connect
+
+            def linked_connect():
+                connect()
+                link.attach(conn.sock)
+            conn.connect = linked_connect
+            return conn
+        return super().do_open(factory, req, **kw)
+
+
+class _LinkedHTTPHandler(_LinkedHandlerMixin, urllib.request.HTTPHandler):
+    pass
+
+
+class _LinkedHTTPSHandler(_LinkedHandlerMixin, urllib.request.HTTPSHandler):
+    pass
+
+
 # O Ollama é local: sem proxies das variáveis de ambiente (um http_proxy sem no_proxy mandaria as conversas para ele).
-_ollama_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_ollama_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _LinkedHTTPHandler, _LinkedHTTPSHandler)
 
 
 def ollama_open(req, timeout):
     return _ollama_opener.open(req, timeout=timeout)
 
 
-def ollama_stream(model, think=None):
+def ollama_stream(model, think=None, sampling=None, link=None):
+    """`sampling`: opções de amostragem do settings.json (vazio = vale o Modelfile). `link`: OllamaLink do pedido,
+    para o vigia de desconexão cortar a leitura; depois do corte, o stream levanta Disconnected."""
     def stream(messages, tools):
+        if link is not None and link.cancelled:
+            raise Disconnected()
         body = {"model": model, "messages": messages, "tools": tools, "stream": True,
-                "options": {"num_ctx": NUM_CTX}}
+                "options": {**(sampling or {}), "num_ctx": NUM_CTX}}
         body["think"] = THINK if think is None else bool(think)
         req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"})
+        req.ollama_link = link
         try:
             with ollama_open(req, timeout=600) as resp:
                 for line in resp:
@@ -93,26 +171,38 @@ def ollama_stream(model, think=None):
                         if chunk.get("error"):
                             raise RuntimeError(chunk["error"])
                         yield chunk
-        except urllib.error.HTTPError as e:
-            detail = e.read().decode(errors="replace")
-            try:
-                detail = json.loads(detail).get("error", detail)
-            except ValueError:
-                pass
-            raise RuntimeError(detail) from None
-        except OSError as e:
-            raise RuntimeError(f"Não consegui falar com o Ollama em {OLLAMA_URL}: {e}") from None
+            if link is not None and link.cancelled:            # o corte pode parecer um fim normal do stream
+                raise Disconnected()
+        except Disconnected:
+            raise
+        except Exception as e:
+            if link is not None and link.cancelled:            # qualquer erro depois do corte é a desconexão
+                raise Disconnected() from None
+            if isinstance(e, urllib.error.HTTPError):
+                detail = e.read().decode(errors="replace")
+                try:
+                    detail = json.loads(detail).get("error", detail)
+                except ValueError:
+                    pass
+                raise RuntimeError(detail) from None
+            if isinstance(e, OSError):
+                raise RuntimeError(f"Não consegui falar com o Ollama em {OLLAMA_URL}: {e}") from None
+            raise
+        finally:
+            if link is not None:
+                link.clear()
     return stream
 
 
 def side_model(chat_model: str) -> str:
-    """Modelo do revisor e do validador: o do chat (senão o Ollama trocaria de modelo a cada chamada, e com 8 GB de
+    """Modelo do validador do modo bypass: o do chat (senão o Ollama trocaria de modelo a cada chamada, e com 8 GB de
     VRAM não cabem dois), a menos que VALIDATOR_MODEL tenha sido definido de propósito."""
     return VALIDATOR_MODEL_ENV or chat_model
 
 
 def validator_chat(messages, schema, model=None):
-    """Chamada isolada ao modelo: sem tools, sem histórico, temperatura 0, saída JSON."""
+    """Chamada isolada ao modelo: sem tools, sem histórico, temperatura 0, saída JSON. Não usa a amostragem do
+    settings.json: o validador precisa ser previsível."""
     body = {"model": model or VALIDATOR_MODEL, "messages": messages, "stream": False, "format": schema,
             "think": False, "options": {"num_ctx": NUM_CTX, "temperature": 0}}
     req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=json.dumps(body).encode(),
@@ -355,7 +445,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, json.dumps({"error": str(e)}).encode())
 
     def _settings_json(self):
-        return json.dumps({**SETTINGS.get(), "socks": SETTINGS.socks, "tor_reachable": web.tor_reachable()}).encode()
+        return json.dumps({**SETTINGS.get(), "socks": SETTINGS.socks, "tor_reachable": web.tor_reachable(),
+                           "sampling_presets": SAMPLING_PRESETS}).encode()
 
     def _system_prompt_json(self):
         custom = SYSTEM_PROMPT.custom()
@@ -440,7 +531,12 @@ class Handler(BaseHTTPRequestHandler):
     def _stream_turn(self, data, history, workspace, record=None) -> bool:
         """Roda um pedido e escreve o stream SSE. `record(mensagem)` é chamado com cada mensagem completa ANTES de
         ela ir para o cliente (uma desconexão não perde o que já terminou). Devolve True se o pedido terminou com
-        erro (evento `error`); uma desconexão do cliente não conta como erro, como no navegador."""
+        erro (evento `error`); uma desconexão do cliente não conta como erro, como no navegador.
+
+        Vigia de desconexão: enquanto o pedido roda, uma thread confere o `_client_gone` a cada WATCH_INTERVAL e, se
+        o navegador saiu, corta a leitura do Ollama em andamento (OllamaLink). Sem ele, a sessão ficaria ocupada até
+        o Ollama mandar o próximo pedaço (carregando o modelo, prompt longo). Um `run_command` em execução não é
+        interrompido: termina no timeout dele, e o pedido acaba na próxima chamada ao modelo."""
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
@@ -450,6 +546,9 @@ class Handler(BaseHTTPRequestHandler):
         model = PROFILES.model(profile) or data.get("model") or MODEL          # o modelo do perfil vence
         side = side_model(model)
         failed = False
+        link = OllamaLink()
+        gone = threading.Event()                         # o vigia viu o navegador sair
+        turn_over = threading.Event()
 
         def emit(event):
             nonlocal failed
@@ -478,7 +577,7 @@ class Handler(BaseHTTPRequestHandler):
                       "verdict": verdict})
                 deadline = time.monotonic() + APPROVAL_TIMEOUT
                 while not entry["event"].wait(0.5):                         # navegador saiu (Parar, troca de sessão):
-                    if time.monotonic() > deadline or self._client_gone():  # nega já, em vez de prender a sessão 5 min
+                    if time.monotonic() > deadline or gone.is_set() or self._client_gone():  # nega já, sem prender 5 min
                         break
                 note = "O usuário negou a execução."
                 if verdict == "unsafe":
@@ -487,19 +586,33 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 pending.pop(aid, None)
 
+        def watch():
+            while not turn_over.wait(WATCH_INTERVAL):
+                if self._client_gone():
+                    gone.set()
+                    link.cancel()
+                    return
+
+        # O campo `review` (o antigo revisor de português) é ignorado: clientes antigos ainda podem mandá-lo.
+        watcher = threading.Thread(target=watch, name="harness-vigia", daemon=True)
+        watcher.start()
         try:
             workspace.mkdir(parents=True, exist_ok=True)
-            run_turn(history, ollama_stream(model, data.get("think")), emit, approve, workspace,
+            run_turn(history, ollama_stream(model, data.get("think"), SETTINGS.sampling, link), emit, approve, workspace,
                      tools=available_tools(WEB), personality=PROFILES.personality(data.get("profile")), num_ctx=NUM_CTX,
-                     system_template=SYSTEM_PROMPT.custom(),
-                     reviewer=(lambda text: review_text(lambda m, sc: validator_chat(m, sc, side), text)) if data.get("review") else None)
-        except (BrokenPipeError, ConnectionResetError):
+                     system_template=SYSTEM_PROMPT.custom())
+        except (BrokenPipeError, ConnectionResetError, Disconnected):
             return failed  # navegador cancelou
         except Exception as e:
+            if gone.is_set():
+                return failed  # o erro veio do corte feito pelo vigia: é a desconexão ("Parar"), não um erro
             try:
                 emit({"type": "error", "message": str(e)})
             except OSError:
                 return True
+        finally:
+            turn_over.set()
+            watcher.join()
         try:
             emit({"type": "done"})
         except OSError:

@@ -22,7 +22,7 @@ def png_data_url(w=8, h=8):
 
 
 class FakeOllama(BaseHTTPRequestHandler):
-    seen = []    # (modelo, foi_chamada_estruturada_do_revisor)
+    seen = []    # (modelo, foi_chamada_estruturada)
     systems = []  # prompt de sistema de cada chamada de chat
 
     def do_GET(self):
@@ -34,7 +34,7 @@ class FakeOllama(BaseHTTPRequestHandler):
         FakeOllama.seen.append((d["model"], "format" in d))
         if "format" not in d:
             FakeOllama.systems.append(d["messages"][0]["content"])
-        content = '{"edits": []}' if "format" in d else "Uma resposta longa o bastante para passar pelo revisor de português."
+        content = '{"safe": true, "reason": "ok"}' if "format" in d else "Uma resposta qualquer."
         self.send_response(200); self.end_headers(); self.wfile.write((json.dumps({"message": {"content": content}}) + "\n").encode())
 
     def log_message(self, *a):
@@ -235,27 +235,34 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(json.loads(self.req("GET", "/api/profiles/Heretica")[2])["model"], "")
         self.req("DELETE", "/api/profiles/Heretica")
 
-    def chat_models(self, profile=None, review=True):
+    def chat_models(self, profile=None):
         FakeOllama.seen.clear()
-        body = {"model": "qwen3:8b", "messages": [{"role": "user", "content": "me conte uma coisa"}], "review": review}
+        body = {"model": "qwen3:8b", "messages": [{"role": "user", "content": "me conte uma coisa"}]}
         if profile:
             body["profile"] = profile
         self.req("POST", "/api/chat", body)
         return list(FakeOllama.seen)
 
-    def test_chat_uses_the_profile_model_and_the_review_follows_it(self):
+    def test_chat_uses_the_profile_model(self):
         self.req("PUT", "/api/profiles/Luna", {"personality": "x", "model": "heretic:q4"})
-        self.assertEqual(self.chat_models("Luna"), [("heretic:q4", False), ("heretic:q4", True)])         # chat e revisor: o mesmo modelo
-        self.assertEqual(self.chat_models(None), [("qwen3:8b", False), ("qwen3:8b", True)])                 # sem perfil: o padrão
+        self.assertEqual(self.chat_models("Luna"), [("heretic:q4", False)])
+        self.assertEqual(self.chat_models(None), [("qwen3:8b", False)])                                      # sem perfil: o padrão
         self.req("PUT", "/api/profiles/Sem", {"personality": "x"})
-        self.assertEqual(self.chat_models("Sem", review=False), [("qwen3:8b", False)])                       # perfil sem modelo: o padrão
-        old = server.VALIDATOR_MODEL_ENV
-        server.VALIDATOR_MODEL_ENV = "juiz:1b"                                                               # escolha explícita vence
-        try:
-            self.assertEqual(self.chat_models("Luna"), [("heretic:q4", False), ("juiz:1b", True)])
-        finally:
-            server.VALIDATOR_MODEL_ENV = old
+        self.assertEqual(self.chat_models("Sem"), [("qwen3:8b", False)])                                     # perfil sem modelo: o padrão
         self.req("DELETE", "/api/profiles/Luna"); self.req("DELETE", "/api/profiles/Sem")
+
+    def test_side_model_follows_the_chat_model_unless_set_explicitly(self):
+        self.assertEqual(server.side_model("heretic:q4"), "heretic:q4")      # validador: o mesmo modelo do chat
+        with mock.patch.object(server, "VALIDATOR_MODEL_ENV", "juiz:1b"):    # escolha explícita vence
+            self.assertEqual(server.side_model("heretic:q4"), "juiz:1b")
+
+    def test_old_clients_sending_review_are_ignored(self):
+        FakeOllama.seen.clear()
+        status, _, raw = self.req("POST", "/api/chat", {"messages": [{"role": "user", "content": "oi"}], "review": True})
+        events = [json.loads(x[5:]) for x in raw.decode().split("\n\n") if x.startswith("data:")]
+        self.assertEqual(status, 200)
+        self.assertEqual([e["type"] for e in events], ["usage", "delta", "message", "done"])   # sem review/status/erro
+        self.assertEqual(FakeOllama.seen, [("qwen3:8b", False)])                              # nenhuma chamada extra
 
     def test_system_prompt_endpoint(self):
         get = lambda: json.loads(self.req("GET", "/api/system-prompt")[2])

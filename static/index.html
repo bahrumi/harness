@@ -123,10 +123,6 @@
   @keyframes pulse { 50% { opacity:.4; } }
   .chat-row.blank { display:none; }
   .status { animation:pulse 1.6s ease-in-out infinite; color:var(--muted); font-size:13px; font-style:italic; margin-left:calc(var(--av) + 10px); }
-  details.review { margin-top:8px; font-size:12px; color:var(--muted); }
-  details.review summary { cursor:pointer; }
-  details.review div { margin:3px 0 0 14px; }
-  details.review del { color:#c0475a; } details.review ins { color:#3fb27f; text-decoration:none; font-weight:600; }
   .md-img { max-width:100%; height:auto; border-radius:8px; vertical-align:middle; object-fit:contain; }
   .img-fail { color:var(--muted); font-size:13px; }
   figure.chat-img { margin:0; max-width:92%; }
@@ -201,7 +197,6 @@
     <option value="show">Raciocínio: visível</option><option value="hide">Raciocínio: oculto</option><option value="off">Raciocínio: desligado</option>
   </select>
   <label class="bypass" title="As pesquisas (busca, leitura de páginas, imagens) ficam ocultas e só aparece uma linha de status enquanto o modelo trabalha. Marque para ver os blocos."><input type="checkbox" id="showResearch"> Mostrar pesquisas</label>
-  <label class="bypass" title="Uma segunda chamada ao modelo, sem o contexto da conversa, procura erros claros de português (conjugação, concordância, palavras inexistentes, caracteres chineses) e corrige só esses trechos. Mostra o que mudou."><input type="checkbox" id="review"> Revisar português</label>
   <button id="torBtn" class="off" title="Pesquisas do agente pelo Tor: o provedor não vê o que é pesquisado e os sites não veem quem pesquisa">🧅 Tor</button>
 </header>
 <div id="log"><div class="wrap" id="msgs"></div></div>
@@ -672,7 +667,7 @@ $("torCheck").addEventListener("click", async () => {
 });
 loadTor();
 
-// Migração única: a foto antiga ficava no localStorage; vira o perfil "Assistente". O editor do prompt inteiro foi removido.
+// Migração única: a foto antiga ficava no localStorage; vira o perfil "Assistente". O editor do prompt inteiro e o revisor de português foram removidos (chaves apagadas).
 (async function init() {
   await loadProfiles();
   const old = lsGet("harness-ai-avatar"), oldSrc = lsGet("harness-ai-avatar-src");
@@ -685,7 +680,7 @@ loadTor();
       setActive("Assistente");
     } catch {}
   }
-  try { ["harness-ai-avatar", "harness-ai-avatar-src", "harness-system-prompt"].forEach(k => localStorage.removeItem(k)); } catch {}
+  try { ["harness-ai-avatar", "harness-ai-avatar-src", "harness-system-prompt", "harness-review"].forEach(k => localStorage.removeItem(k)); } catch {}
 })();
 const thinkSel = $("thinkMode");
 try { thinkSel.value = localStorage.getItem("harness-think") || "show"; } catch {}
@@ -707,9 +702,6 @@ function researchStatus(calls) {                  // linha passageira enquanto o
   if (name === "fetch_url") { let h = a.url || ""; try { h = new URL(h).hostname; } catch {} return `🌐 Lendo ${h}`; }
   return "🖼️ Carregando imagem…";
 }
-const reviewEl = $("review");
-try { reviewEl.checked = localStorage.getItem("harness-review") !== "0"; } catch { reviewEl.checked = true; }
-reviewEl.addEventListener("change", () => { try { localStorage.setItem("harness-review", reviewEl.checked ? "1" : "0"); } catch {} });
 const bypassEl = $("bypass");
 try { bypassEl.checked = localStorage.getItem("harness-bypass") === "1"; } catch {}
 bypassEl.addEventListener("change", () => { try { localStorage.setItem("harness-bypass", bypassEl.checked ? "1" : "0"); } catch {} });
@@ -937,20 +929,6 @@ function showUsage(u) {                         // quanto da janela de contexto 
   el.className = "ctx" + (u.compacted || ratio > 0.97 ? " full" : ratio > 0.8 ? " warn" : "");
 }
 
-function addReview(bubble, edits) {            // o que o revisor trocou: antes -> depois (motivo)
-  const d = document.createElement("details"), sum = document.createElement("summary");
-  d.className = "review";
-  sum.textContent = `✎ Português revisado (${edits.length} ${edits.length === 1 ? "correção" : "correções"})`;
-  d.append(sum);
-  edits.forEach(e => {
-    const row = document.createElement("div"), del = document.createElement("del"), ins = document.createElement("ins");
-    del.textContent = e.find; ins.textContent = e.replace;
-    row.append(del, " → ", ins, e.motivo ? ` — ${e.motivo}` : "");
-    d.append(row);
-  });
-  bubble.append(d);
-}
-
 async function send(text) {
   if (!activeSid) await sessionsReady;
   const sid = activeSid, myConv = convId;
@@ -960,7 +938,7 @@ async function send(text) {
   const userEl = addMsg("user", text);
 
   const turn = [], pending = [];
-  let cur = null, failed = false, lastReview = null, statusEl = null;
+  let cur = null, failed = false, statusEl = null;
   let thinkTimer = null, thinkSince = 0;
   function paintStatus(t) {
     if (!t || myConv !== convId) { if (statusEl) statusEl.remove(); statusEl = null; return; }
@@ -994,8 +972,6 @@ async function send(text) {
       if (ev.content) setStatus("");           // começou a responder: some o "Pensando…"
     } else if (ev.type === "status") {
       setStatus(ev.text);
-    } else if (ev.type === "review") {
-      lastReview = ev.edits;
     } else if (ev.type === "message") {
       const m = ev.message;
       if (m.role === "assistant") setStatus(researchStatus(m.tool_calls));   // a linha some quando chega a próxima resposta
@@ -1003,7 +979,6 @@ async function send(text) {
       if (m.role === "tool") startThinking();   // o modelo volta a pensar com o resultado da tool
       if (m.role === "assistant" && cur) {
         render(cur.el, m.content, cur.reasoning, cur.secs, true);
-        if (lastReview) { addReview(cur.el, lastReview); lastReview = null; }
         if (cur.el.closest(".chat-row").classList.contains("blank")) cur.el.closest(".chat-row").remove();
         (m.tool_calls || []).forEach(c => pending.push(addTool(c)));
       } else renderMessage(m, pending);
@@ -1029,7 +1004,7 @@ async function send(text) {
       res = await fetch(`/api/sessions/${enc(sid)}/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text, model: (activeProfile() && activeProfile().model) || model, bypass: bypassEl.checked, review: reviewEl.checked, think: thinkMode() !== "off", profile: activeId }),
+        body: JSON.stringify({ message: text, model: (activeProfile() && activeProfile().model) || model, bypass: bypassEl.checked, think: thinkMode() !== "off", profile: activeId }),
         signal: controller.signal,
       });
       if (res.status !== 409 || tries >= 10 || !(lastStop.sid === sid && Date.now() - lastStop.t < 15000)) break;

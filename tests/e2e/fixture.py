@@ -35,13 +35,15 @@ def _chunks(item):
 
 class FakeOllama:
     """Servidor HTTP que imita o Ollama. `script` é uma lista de respostas (uma por chamada de chat) ou uma função
-    (corpo_da_requisição) -> resposta. Chamadas estruturadas (corpo com `format`: revisor/validador) respondem
-    {"edits": []}. `requests` guarda o corpo JSON de cada chamada de chat sem `format`."""
+    (corpo_da_requisição) -> resposta. Chamadas estruturadas (corpo com `format`: o validador) respondem
+    `structured_reply` (padrão: {}, que o validador lê como "unsure") e o corpo delas fica em `structured`.
+    `requests` guarda o corpo JSON de cada chamada de chat sem `format`."""
 
     def __init__(self, script):
         self.script = script
         self.requests = []
         self.structured = []
+        self.structured_reply = {}
         self._lock = threading.Lock()
         fake = self
 
@@ -57,13 +59,16 @@ class FakeOllama:
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 if "format" in body:
                     fake.structured.append(body)
-                    out = (json.dumps({"message": {"content": '{"edits": []}'}}) + "\n").encode()
+                    out = (json.dumps({"message": {"content": json.dumps(fake.structured_reply)}}) + "\n").encode()
                 else:
                     out = "".join(json.dumps(c) + "\n" for c in fake.next_reply(body)).encode()
-                self.send_response(200)
-                self.send_header("Content-Length", str(len(out)))
-                self.end_headers()
-                self.wfile.write(out)
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(out)))
+                    self.end_headers()
+                    self.wfile.write(out)
+                except OSError:                           # o harness já desistiu (ex.: o vigia cortou a conexão)
+                    pass
 
             def log_message(self, *a):
                 pass
