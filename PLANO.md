@@ -12,7 +12,7 @@ Status: ✅ feito · 🔄 em andamento · ⏳ pendente
 | E3 | Sessões na interface (barra lateral) | ✅ |
 | E4 | AGENTS.md (memória do projeto, por pasta) | ✅ |
 | E5 | Ferramentas de código (`edit_file`, `search`, leitura por linhas) | ⏳ |
-| E6 | Qualidade do texto (amostragem, eco de marcas, repetição) | ⏳ |
+| E6 | Qualidade do texto (amostragem, eco de marcas, repetição, remover o corretor) + vigia de desconexão | ⏳ |
 | E7 | Painel de configurações (cabeçalho limpo) | ⏳ |
 | E8 | Sandbox com Docker para `run_command` (opcional) | ⏳ |
 
@@ -193,16 +193,20 @@ Status: ✅ feito · 🔄 em andamento · ⏳ pendente
 - **Amostragem configurável** (`temperature`, `top_p`, `top_k`, `presence_penalty`, `repeat_penalty`, `repeat_last_n`). O padrão é "o do Modelfile", ou seja, não enviar nada. A recomendação da Qwen fica documentada: com raciocínio, 0.6/0.95/20; sem raciocínio, 0.7/0.8/20; `presence_penalty` moderado, porque valores altos causam mistura de idiomas.
 - **Filtro de eco**: remove da resposta do modelo as linhas que imitam marcas do sistema, como `[Ações executadas nesta resposta: ...]` e o cabeçalho "Pedido atual do usuário".
 - **Fechamento**: suavizar a regra de fechamento do prompt padrão, para não gerar a mesma frase em toda resposta.
+- **Remover o revisor de português.** O usuário decidiu que ele não faz sentido. Sai tudo: `reviewer.py`, a opção "Revisar português" na interface, o evento `review` e o aviso "✎ Português revisado", o parâmetro `reviewer` do `run_turn`, os testes do revisor e as menções no README. O `validator_chat`/`side_model` continuam existindo, porque o validador do modo bypass usa os dois.
+- **Amostragem guardada no servidor**, no `settings.json` da etapa T, com a API `/api/settings`, valendo para todas as abas. O padrão é "não enviar nada", que usa o que o Modelfile define. Valores fora da faixa dão 400.
+- **Vigia de desconexão** (pendência da E3): durante o pedido, uma thread consulta o `_client_gone` e, se o navegador saiu, encerra a leitura do Ollama. A desconexão conta como "Parar" (a pergunta fica no histórico), não como erro.
 
 ## Pendências encontradas nas revisões
 
-- **Detecção de desconexão durante silêncio do Ollama.** O servidor só percebe que o navegador saiu quando escreve o próximo evento, ou durante uma aprovação pelo `_client_gone`. Se o Ollama passar muito tempo sem mandar nada (carregando o modelo, por exemplo), a sessão fica ocupada esse tempo todo. A solução é um vigia que consulte o `_client_gone` e encerre o pedido. Atenção: a desconexão deve contar como "Parar" (a pergunta fica no histórico), e não como erro.
+- **Detecção de desconexão durante silêncio do Ollama** (vai para a E6). O servidor só percebe que o navegador saiu quando escreve o próximo evento, ou durante uma aprovação pelo `_client_gone`. Se o Ollama passar muito tempo sem mandar nada (carregando o modelo, por exemplo), a sessão fica ocupada esse tempo todo. A solução é um vigia que consulte o `_client_gone` e encerre o pedido. Atenção: a desconexão deve contar como "Parar" (a pergunta fica no histórico), e não como erro.
 - **Corrida ao criar a primeira sessão com duas abas abertas.** A migração e a criação automática não têm trava, então cada aba pode criar a sua sessão.
 
 ## E7. Painel de configurações
 
-- Um botão ⚙ no cabeçalho abre um painel com: Raciocínio, Modo bypass, Mostrar pesquisas, Revisar português e a amostragem da E6.
-- O cabeçalho fica com: sessão, perfil, Perfis…, Prompt…, AGENTS.md e ⚙.
+- Um botão ⚙ no cabeçalho abre um painel com: Raciocínio, Modo bypass, Mostrar pesquisas e a amostragem da E6, que é guardada no servidor.
+- O cabeçalho fica com: sessão, perfil, Perfis…, Prompt…, AGENTS.md, 🧅 (compacto) e ⚙.
+- Em tela estreita, o cabeçalho cabe em no máximo 2 linhas.
 
 ## E8. Sandbox com Docker (opcional)
 
