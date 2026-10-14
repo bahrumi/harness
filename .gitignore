@@ -7,3 +7,4 @@ settings.json
 system_prompt.md
 workspace/
 .claude/worktrees/
+imagegen_workflow.json

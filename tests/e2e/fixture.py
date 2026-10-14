@@ -9,6 +9,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import imagegen
 import profiles
 import server
 import sessions
@@ -51,12 +52,15 @@ class FakeOllama:
         self.shows = []
         self.structured = []
         self.structured_reply = {}
+        self.loaded = []                  # GET /api/ps; POST /api/generate com keep_alive 0 tira daqui e fica em `unloads`
+        self.unloads = []
         self._lock = threading.Lock()
         fake = self
 
         class H(BaseHTTPRequestHandler):
             def do_GET(self):
-                body = json.dumps({"models": [m if isinstance(m, dict) else {"name": m} for m in fake.models]}).encode()
+                listed = fake.loaded if self.path == "/api/ps" else fake.models     # /api/ps: modelos na VRAM
+                body = json.dumps({"models": [m if isinstance(m, dict) else {"name": m} for m in listed]}).encode()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -74,6 +78,11 @@ class FakeOllama:
                         self.wfile.write(b"{}")
                         return
                     out = json.dumps({"capabilities": list(caps)}).encode()
+                elif self.path == "/api/generate":                # descarregar da VRAM (keep_alive 0), E12
+                    fake.unloads.append(body)
+                    if body.get("keep_alive") == 0 and body.get("model") in fake.loaded:
+                        fake.loaded.remove(body["model"])
+                    out = json.dumps({"model": body.get("model"), "done": True, "done_reason": "unload"}).encode()
                 elif "format" in body:
                     fake.structured.append(body)
                     reply = fake.structured_reply(body) if callable(fake.structured_reply) else fake.structured_reply
@@ -116,6 +125,106 @@ class FakeOllama:
         self.thread.join(5)
 
 
+def tiny_png(w=64, h=64) -> bytes:
+    """Um PNG válido de verdade (o navegador consegue desenhá-lo), de uma cor só."""
+    import zlib
+    row = b"\x00" + b"\x30\x80\xc0" * w
+    raw = zlib.compress(row * h)
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", raw) + chunk(b"IEND", b""))
+
+
+class FakeComfy:
+    """Servidor HTTP que imita a API do ComfyUI (E12): POST /prompt, GET /history/<id>, GET /view, POST /free,
+    POST /interrupt, POST /queue, GET /queue, GET /models/checkpoints e GET /object_info/CheckpointLoaderSimple.
+    `log` guarda (método, caminho) na ordem; `prompts` o corpo de cada POST /prompt. Comportamento:
+    `polls` = quantos GET /history vazios antes da saída; `never_done` = nunca termina; `prompt_error` = corpo do 400
+    do /prompt; `exec_error` = mensagem de um execution_error no histórico; `image` = bytes do /view;
+    `models_route` = False responde 404 em /models/checkpoints (ComfyUI antigo)."""
+
+    def __init__(self, checkpoints=("sd_xl_base_1.0.safetensors",), image=None):
+        self.checkpoints = list(checkpoints)
+        self.image = image if image is not None else tiny_png()
+        self.polls, self.never_done, self.prompt_error, self.exec_error = 0, False, None, None
+        self.models_route = True
+        self.log, self.prompts = [], []
+        self._seen = {}
+        fake = self
+
+        class H(BaseHTTPRequestHandler):
+            def reply(self, status, body, ctype="application/json"):
+                if isinstance(body, (dict, list)):
+                    body = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                fake.log.append(("GET", self.path))
+                path = self.path.split("?")[0]
+                if path == "/queue":
+                    return self.reply(200, {"queue_running": [], "queue_pending": []})
+                if path == "/models/checkpoints":
+                    return self.reply(200, fake.checkpoints) if fake.models_route else self.reply(404, b"")
+                if path == "/object_info/CheckpointLoaderSimple":
+                    return self.reply(200, {"CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": [fake.checkpoints, {}]}}}})
+                if path.startswith("/history/"):
+                    pid = path.rsplit("/", 1)[1]
+                    n = fake._seen[pid] = fake._seen.get(pid, 0) + 1
+                    if fake.never_done or n <= fake.polls:
+                        return self.reply(200, {})
+                    if fake.exec_error:
+                        return self.reply(200, {pid: {"outputs": {}, "status": {"status_str": "error", "completed": False, "messages": [
+                            ["execution_start", {"prompt_id": pid}],
+                            ["execution_error", {"prompt_id": pid, "node_id": "3", "node_type": "KSampler",
+                                                 "exception_message": fake.exec_error, "exception_type": "RuntimeError"}]]}}})
+                    return self.reply(200, {pid: {"outputs": {"9": {"images": [{"filename": "harness_00001_.png", "subfolder": "", "type": "output"}]}},
+                                                  "status": {"status_str": "success", "completed": True, "messages": []}}})
+                if path == "/view":
+                    return self.reply(200, fake.image, "image/png")
+                self.reply(404, b"")
+
+            def do_POST(self):
+                raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                fake.log.append(("POST", self.path))
+                body = json.loads(raw) if raw else {}
+                if self.path == "/prompt":
+                    fake.prompts.append(body)
+                    if fake.prompt_error:
+                        return self.reply(400, fake.prompt_error)
+                    return self.reply(200, {"prompt_id": f"pid{len(fake.prompts)}", "number": len(fake.prompts), "node_errors": {}})
+                if self.path in ("/free", "/interrupt", "/queue"):
+                    fake.log[-1] = ("POST", self.path, body)
+                    return self.reply(200, b"")
+                self.reply(404, b"")
+
+            def log_message(self, *a):
+                pass
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.httpd.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+
+    def calls(self):
+        """Só (método, caminho sem query) de cada chamada, para conferir a ordem."""
+        return [(e[0], e[1].split("?")[0]) for e in self.log]
+
+    def start(self):
+        self.thread.start()
+        return self
+
+    def stop(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.thread.join(5)
+
+
 # atributos do módulo `server` lidos no import e trocados durante o teste
 _PATCHED = ("OLLAMA_URL", "WORKSPACE", "PROFILES", "SESSIONS", "SYSTEM_PROMPT", "AUTO_APPROVE", "HOST", "WEB", "SETTINGS")
 
@@ -143,6 +252,9 @@ class HarnessServer:
         server.HOST = "127.0.0.1"
         server.WEB = False
         server.SETTINGS = settings.Settings(root / "settings.json", default_tor=False, socks=self.socks or f"127.0.0.1:{closed_port()}")
+        # geração de imagens (E12): um fluxo personalizado de verdade na pasta do projeto não vale nos testes
+        self._imagegen = (imagegen.COMFYUI_URL, imagegen.WORKFLOW_FILE)
+        imagegen.WORKFLOW_FILE = root / "imagegen_workflow.json"
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
         self.httpd.daemon_threads = True
         self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
@@ -156,6 +268,7 @@ class HarnessServer:
         self.thread.join(5)
         for k, v in self._saved.items():
             setattr(server, k, v)
+        imagegen.COMFYUI_URL, imagegen.WORKFLOW_FILE = self._imagegen
         self.tmp.cleanup()
 
 

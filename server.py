@@ -16,8 +16,11 @@ Sem dependências externas. Configuração por variáveis de ambiente:
   SETTINGS_FILE configurações (Tor, amostragem) gravadas pela interface (padrão: ./settings.json)
   TOR           0 deixa o modo Tor desligado por padrão (padrão: 1, ligado; o settings.json vence)
   TOR_SOCKS     porta SOCKS do Tor     (padrão: 127.0.0.1:9050)
+  COMFYUI_URL   ComfyUI local da geração de imagens; só loopback (padrão: http://127.0.0.1:8188)
+  IMAGEGEN_WORKFLOW  fluxo personalizado do ComfyUI, formato API (padrão: ./imagegen_workflow.json; sem ele, txt2img)
   HOST / PORT   onde servir            (padrão: 127.0.0.1:8000)
 """
+import base64
 import collections
 import hashlib
 import json
@@ -35,6 +38,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import agentsmd
+import imagegen
 import web
 import agent as agent_module
 from agent import DEFAULT_SYSTEM_PROMPT, available_tools, run_turn, uses_sudo
@@ -64,7 +68,8 @@ SETTINGS = Settings(os.environ.get("SETTINGS_FILE") or Path(__file__).parent / "
                     default_tor=os.environ.get("TOR", "1") != "0", socks=os.environ.get("TOR_SOCKS", "127.0.0.1:9050"))
 # Ganchos lidos na hora (os testes trocam esses objetos):
 # as tools de arquivo nunca alcançam os dados privados do harness (nem o settings.json, que desligaria o Tor)
-agent_module.protected_paths = lambda: [PROFILES.root, SESSIONS.root, SYSTEM_PROMPT.path, SETTINGS.path]
+agent_module.protected_paths = lambda: [PROFILES.root, SESSIONS.root, SYSTEM_PROMPT.path, SETTINGS.path,
+                                        imagegen.WORKFLOW_FILE]
 # o web.py (único ponto de saída) e o run_command seguem o modo Tor escolhido no servidor
 web.tor_enabled = lambda: SETTINGS.tor
 web.tor_socks = lambda: SETTINGS.socks
@@ -433,6 +438,108 @@ def validator_chat(messages, schema, model=None):
         return json.load(resp)["message"]["content"]
 
 
+# --- Geração de imagens (E12): ComfyUI local, com troca de VRAM com o Ollama --------------------------------------
+GENERATED_PATH_RE = re.compile(r"^/api/sessions/([^/]+)/generated/([^/]+)$")
+UNLOAD_WAIT = 15.0           # espera máxima até o Ollama soltar a VRAM (o descarregamento é assíncrono)
+
+
+def _ollama_loaded():
+    """Modelos carregados no Ollama agora (GET /api/ps), ou None se não deu para saber."""
+    try:
+        with ollama_open(f"{OLLAMA_URL}/api/ps", timeout=10) as resp:
+            models = json.load(resp).get("models")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(models, list):
+        return None
+    return [str(m.get("model") or m.get("name")) for m in models if isinstance(m, dict) and (m.get("model") or m.get("name"))]
+
+
+def ollama_unload(models, link=None):
+    """Tira da VRAM os modelos carregados no Ollama (8 GB não cabem o Qwen e um modelo de difusão juntos): POST
+    /api/generate com {"model", "keep_alive": 0} (sem prompt: o Ollama só expira o runner, sem carregar nada), pelo
+    mesmo opener local sem proxy. Os alvos são os que o /api/ps lista (o modelo do chat, o de imagem, ou outro que
+    esteja ocupando a placa); sem o /api/ps, `models`. Depois espera (até UNLOAD_WAIT) o /api/ps confirmar.
+    Devolve os modelos descarregados."""
+    loaded = _ollama_loaded()
+    targets = list(dict.fromkeys(m for m in (loaded if loaded is not None else models) if m))
+    for m in targets:
+        req = urllib.request.Request(f"{OLLAMA_URL}/api/generate", data=json.dumps({"model": m, "keep_alive": 0}).encode(),
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with ollama_open(req, timeout=30) as resp:
+                resp.read()
+        except OSError:
+            pass                  # modelo que não existe mais, Ollama fora do ar: a geração tenta assim mesmo
+    if loaded and targets:
+        deadline = time.monotonic() + UNLOAD_WAIT
+        while time.monotonic() < deadline:
+            if link is not None and link.cancelled:
+                raise Disconnected()
+            now = _ollama_loaded()
+            if not now or not set(now) & set(targets):
+                break
+            time.sleep(0.3)
+    return targets
+
+
+GENERATED_NOTE = ("A imagem já aparece para o usuário na conversa e está salva na pasta do projeto: não a repita em "
+                  "Markdown. Diga em poucas palavras o que gerou e onde ficou.")
+
+
+def image_generator(workspace: Path, model: str, vision_model: str = None, link=None):
+    """generate(args) -> texto do resultado da tool generate_image. Lê as configurações na hora, descarrega o Ollama,
+    gera no ComfyUI, grava em <pasta>/imagens-geradas/ (pelas travas do _safe_path) e, se houver um modelo com visão
+    (o de imagem do perfil ou o próprio agente), descreve o resultado para o agente saber o que saiu. O navegador
+    saindo no meio vira Disconnected (o ComfyUI é interrompido)."""
+    def generate(args):
+        cfg = SETTINGS.imagegen
+        try:
+            client = imagegen.ComfyClient(imagegen.COMFYUI_URL)
+            p = imagegen.parse_args(args, cfg)
+            data, (ctype, width, height), used, custom = imagegen.generate(
+                p, client, cancelled=lambda: link is not None and link.cancelled,
+                before=lambda: ollama_unload([model, vision_model], link), timeout=cfg["timeout"])
+            rel = f"{imagegen.OUTPUT_DIR}/{imagegen.file_name(p['prompt'], imagegen.IMAGE_EXT[ctype])}"
+            path = imagegen.write_new(agent_module._safe_path(workspace, rel), data)
+        except imagegen.Cancelled:
+            raise Disconnected() from None
+        except (imagegen.ImageGenError, agent_module.ToolError) as e:
+            return f"Erro: {e}"
+        except OSError as e:
+            return f"Erro: não consegui gravar a imagem gerada: {e}"
+        rel = f"{imagegen.OUTPUT_DIR}/{path.name}"
+        details = [f"{width}x{height} {ctype.split('/')[1].upper()}"]
+        if "seed" in used:
+            details.append(f"seed {p['seed']}")
+        if custom:
+            details.append(f"fluxo personalizado {imagegen.WORKFLOW_FILE.name}")
+        else:
+            details += [f"{p['steps']} passos", f"cfg {p['cfg']}", f"checkpoint {p['checkpoint']}"]
+        text = (f"Imagem gerada e já exibida ao usuário: {rel} ({', '.join(details)}).\n"
+                f"Prompt: {p['prompt']}\nNegative prompt: {p['negative_prompt']}")
+        desc = describe_generated(rel, data, ctype, model, vision_model, link)
+        if desc:
+            text += (f"\n{agent_module.DESCRIPTION_HEAD}\n{desc}\nConfira se ela corresponde ao pedido; se não, gere "
+                     "de novo com um prompt melhor.")
+        return text + "\n" + GENERATED_NOTE
+    return generate
+
+
+def describe_generated(rel, data, ctype, model, vision_model=None, link=None):
+    """Descrição da imagem gerada pelo modelo com visão (o de imagem do perfil, senão o próprio agente), ou None.
+    Gancho simples sobre o image_describer da E8: só PNG/JPEG até MAX_VIEW_BYTES, como o view_image."""
+    if ctype not in agent_module.VIEWABLE or len(data) > agent_module.MAX_VIEW_BYTES:
+        return None
+    seer = vision_model if vision_model and model_has_vision(vision_model) else model if model_has_vision(model) else None
+    if not seer:
+        return None
+    try:
+        return image_describer(seer, link)("gerada:" + rel, base64.b64encode(data).decode("ascii"))
+    except agent_module.DescribeError:
+        return None
+
+
 class Handler(BaseHTTPRequestHandler):
     def _send(self, status, body, ctype="application/json", headers=()):
         self.send_response(status)
@@ -567,7 +674,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         route = self._profile_path()
         session = self._session_path()
-        if route:
+        generated = GENERATED_PATH_RE.match(urllib.parse.urlsplit(self.path).path)
+        if generated:
+            self._generated(*generated.groups())
+        elif route:
             self._profile_get(*route)
         elif session:
             self._session_get(*session)
@@ -585,6 +695,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, self._settings_json())
         elif self.path == "/api/tor/check":
             self._send(200, json.dumps(web.tor_check()).encode())
+        elif self.path == "/api/imagegen/check":
+            self._imagegen_check()
         elif self.path == "/api/config":
             self._send(200, json.dumps({"model": MODEL, "workspace": str(WORKSPACE), "workspace_root": str(SESSIONS.workspace_root),
                                         "profiles_dir": str(PROFILES.root)}).encode())
@@ -674,7 +786,41 @@ class Handler(BaseHTTPRequestHandler):
 
     def _settings_json(self):
         return json.dumps({**SETTINGS.get(), "socks": SETTINGS.socks, "tor_reachable": web.tor_reachable(),
-                           "sampling_presets": SAMPLING_PRESETS}).encode()
+                           "sampling_presets": SAMPLING_PRESETS, "comfyui_url": imagegen.COMFYUI_URL}).encode()
+
+    def _imagegen_check(self):
+        """Botão "Testar conexão" do painel ⚙: o ComfyUI responde? Quais checkpoints ele tem? Só loopback."""
+        out = {"url": imagegen.COMFYUI_URL, "workflow": imagegen.WORKFLOW_FILE.name if imagegen.WORKFLOW_FILE.is_file() else None}
+        try:
+            out.update(ok=True, checkpoints=imagegen.ComfyClient(imagegen.COMFYUI_URL, timeout=5).checkpoints())
+        except imagegen.ImageGenError as e:
+            out.update(ok=False, checkpoints=[], error=str(e))
+        self._send(200, json.dumps(out).encode())
+
+    def _generated(self, sid, name):
+        """GET /api/sessions/<id>/generated/<nome>: uma imagem de <pasta da sessão>/imagens-geradas/, e nada além.
+        Nome estrito (sem barra nem ..), confinamento e dados privados pelo _safe_path (resolve links), arquivo
+        direto dentro de imagens-geradas/ e conteúdo conferido pelo cabeçalho (o tipo vem do conteúdo)."""
+        name = urllib.parse.unquote(name)
+        if not imagegen.NAME_RE.fullmatch(name) or ".." in name:
+            return self._send(400, json.dumps({"error": "nome de imagem inválido"}).encode())
+        try:
+            folder = SESSIONS.folder(urllib.parse.unquote(sid))
+        except SessionError as e:
+            return self._session_error(e)
+        try:
+            gen = agent_module._safe_path(folder, imagegen.OUTPUT_DIR)
+            path = agent_module._safe_path(folder, f"{imagegen.OUTPUT_DIR}/{name}")
+            if path.parent != gen or not path.is_file() or path.stat().st_size > imagegen.MAX_IMAGE_BYTES:
+                raise FileNotFoundError
+            data = path.read_bytes()
+        except (agent_module.ToolError, OSError):
+            return self._send(404, json.dumps({"error": "imagem não encontrada"}).encode())
+        info = web.image_info(data)
+        if not info or info[0] not in imagegen.IMAGE_EXT:
+            return self._send(404, json.dumps({"error": "imagem não encontrada"}).encode())
+        self._send(200, data, info[0], [("Cache-Control", "no-cache"), ("X-Content-Type-Options", "nosniff"),
+                                        ("Content-Security-Policy", "default-src 'none'; sandbox")])
 
     def _system_prompt_json(self):
         custom = SYSTEM_PROMPT.custom()
@@ -864,10 +1010,12 @@ class Handler(BaseHTTPRequestHandler):
                 seer = vmodel if vmodel and model_has_vision(vmodel) else model if model_has_vision(model) else None
                 if seer:
                     describe, judge, ask = image_describer(seer, link), image_judge(seer, link), image_asker(seer, link)
+            # Geração de imagens (E12): a tool só existe com a opção ligada no painel ⚙.
+            generate = image_generator(workspace, model, PROFILES.vision_model(profile), link) if SETTINGS.imagegen["enabled"] else None
             run_turn(history, ollama_stream(model, data.get("think"), SETTINGS.sampling, link), emit, approve, workspace,
-                     tools=available_tools(WEB, describe is not None), personality=PROFILES.personality(data.get("profile")),
-                     num_ctx=NUM_CTX, system_template=SYSTEM_PROMPT.custom(), describe=describe, judge=judge,
-                     ask=ask)
+                     tools=available_tools(WEB, describe is not None, generate is not None),
+                     personality=PROFILES.personality(data.get("profile")), num_ctx=NUM_CTX,
+                     system_template=SYSTEM_PROMPT.custom(), describe=describe, judge=judge, ask=ask, generate=generate)
         except (BrokenPipeError, ConnectionResetError, Disconnected):
             return failed  # navegador cancelou
         except Exception as e:
