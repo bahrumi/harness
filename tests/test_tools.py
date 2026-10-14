@@ -1,9 +1,12 @@
+import contextlib
 import json
 import os
 import stat
 import struct
 import tempfile
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -73,22 +76,155 @@ class ImageSearchTests(unittest.TestCase):
         r = web.parse_bing_images(BING_SAMPLE)
         self.assertEqual(r, [{"title": "Gato fofo", "url": "https://a.org/gato.jpg", "thumb": "https://ts1.mm.bing.net/th?id=1"}])
 
-    def test_all_mixes_both_sources_and_survives_one_failing(self):
+    def test_source_order_ddg_then_bing_then_commons(self):
+        ddg_r = [{"title": f"d{i}", "url": f"https://d.org/{i}.jpg", "thumb": ""} for i in range(4)]
         web_r = [{"title": f"w{i}", "url": f"https://w.org/{i}.jpg", "thumb": ""} for i in range(5)]
         com_r = [{"title": f"c{i}", "url": f"https://c.org/{i}.jpg", "thumb": ""} for i in range(5)]
-        with mock.patch.object(web, "_web_images", lambda q, n: web_r[:n]), mock.patch.object(web, "_commons_images", lambda q, n: com_r[:n]):
+        calls = []
+
+        def src(name, rows):
+            def fn(q, n):
+                calls.append(name)
+                return rows[:n]
+            return fn
+
+        def boom(name):
+            def fn(q, n):
+                calls.append(name)
+                raise web.WebError("429")
+            return fn
+
+        def numbered(out):
+            return [ln for ln in out.splitlines() if ln[:1].isdigit()]
+
+        def patched(ddg, bing, commons):
+            return (mock.patch.object(web, "_ddg_images", ddg), mock.patch.object(web, "_web_images", bing),
+                    mock.patch.object(web, "_commons_images", commons))
+
+        with contextlib.ExitStack() as st:                          # DDG basta: as outras nem são consultadas
+            for p in patched(src("ddg", ddg_r + [{"title": "x", "url": "https://d.org/4.jpg", "thumb": ""}] * 3),
+                             src("bing", web_r), src("commons", com_r)):
+                st.enter_context(p)
+            out = web.search_images("x", 4)
+        self.assertEqual(numbered(out), ["1. [ddg] d0", "2. [ddg] d1", "3. [ddg] d2", "4. [ddg] d3"])
+        self.assertEqual(calls, ["ddg"])
+        calls.clear()
+        dup = [{"title": "repetida", "url": "https://D.org/0.jpg", "thumb": ""}]
+        with contextlib.ExitStack() as st:                          # pouco no DDG: completa com Bing, sem duplicar
+            for p in patched(src("ddg", ddg_r[:2]), src("bing", dup + web_r), src("commons", com_r)):
+                st.enter_context(p)
             out = web.search_images("x", 6)
-        self.assertEqual([ln for ln in out.splitlines() if ln[:1].isdigit()],
-                         ["1. [web] w0", "2. [web] w1", "3. [web] w2", "4. [commons] c0", "5. [commons] c1", "6. [commons] c2"])
-        def boom(q, n):
-            raise web.WebError("429")
-        with mock.patch.object(web, "_web_images", boom), mock.patch.object(web, "_commons_images", lambda q, n: com_r[:n]):
-            self.assertIn("[commons] c0", web.search_images("x"))
-        with mock.patch.object(web, "_web_images", boom), mock.patch.object(web, "_commons_images", boom):
-            with self.assertRaises(web.WebError):
+        self.assertEqual(numbered(out), ["1. [ddg] d0", "2. [ddg] d1", "3. [bing] w0", "4. [bing] w1", "5. [bing] w2", "6. [bing] w3"])
+        self.assertEqual(calls, ["ddg", "bing"])
+        calls.clear()
+        with contextlib.ExitStack() as st:                          # DDG falha: Bing; Bing falha também: Commons
+            for p in patched(boom("ddg"), boom("bing"), src("commons", com_r)):
+                st.enter_context(p)
+            self.assertEqual(numbered(web.search_images("x", 2)), ["1. [commons] c0", "2. [commons] c1"])
+        self.assertEqual(calls, ["ddg", "bing", "commons"])
+        with contextlib.ExitStack() as st:
+            for p in patched(boom("ddg"), boom("bing"), boom("commons")):
+                st.enter_context(p)
+            with self.assertRaises(web.WebError) as cm:
                 web.search_images("x")
-        with mock.patch.object(web, "_web_images", lambda q, n: web_r[:n]), mock.patch.object(web, "_commons_images", boom):
-            self.assertEqual(web.search_images("x", 4, "web").count("[web]"), 4)
+        self.assertIn("ddg: 429; bing: 429; commons: 429", str(cm.exception))
+        calls.clear()
+        with contextlib.ExitStack() as st:                          # "web": DDG e Bing, nunca o Commons
+            for p in patched(src("ddg", ddg_r[:1]), src("bing", web_r[:1]), src("commons", com_r)):
+                st.enter_context(p)
+            self.assertEqual(numbered(web.search_images("x", 4, "web")), ["1. [ddg] d0", "2. [bing] w0"])
+            self.assertEqual(numbered(web.search_images("x", 2, "commons")), ["1. [commons] c0", "2. [commons] c1"])
+        self.assertEqual(calls, ["ddg", "bing", "commons"])
+
+
+# Resposta do i.js gravada (outubro de 2026, "orange cat"), encurtada, mais casos sintéticos para o filtro.
+DDG_JSON = json.dumps({"ads": None, "next": "i.js?q=orange%20cat&o=json&p=1&s=100&u=bing&f=,,,,,&l=wt-wt", "query": "orange cat",
+                       "response_type": "images", "vqd": {"orange%20cat": "4-224362605845601136254153052658356626461"}, "results": [
+    {"encoding_format": "webp", "height": 600, "image": "https://cdn.org/gato.webp", "source": "Bing", "thumbnail": "https://tse1.mm.bing.net/th/id/OIP.w?pid=Api",
+     "title": "Gato em WebP", "url": "https://cdn.org/p", "width": 800},
+    {"discovery_date": "2024-07-28T10:00:00.0000000Z", "encoding_format": "jpeg", "height": 2453,
+     "image": "https://a-z-animals.com/media/2023/02/iStock-1442909618-2048x1280.jpg", "image_token": "bd59", "source": "Bing",
+     "thumbnail": "https://tse2.mm.bing.net/th/id/OIP.kDyLNcki7q2S60Ae9_CrdQHaEo?r=0&pid=Api", "thumbnail_token": "1acf",
+     "title": "Orange Tabby Cats: Everything You Need to Know - A-Z Animals", "url": "https://a-z-animals.com/pets/cats/", "width": 3924},
+    {"image": "https://cdn.org/sem-extensao?id=7", "title": "Sem   campos &amp; extras"},
+    {"encoding_format": "svg", "image": "https://cdn.org/desenho", "title": "SVG pelo formato"},
+    {"image": "https://cdn.org/logo.svg", "title": "SVG pela extensão", "width": 100, "height": 100},
+    {"image": "javascript:alert(1)", "title": "ruim"}, {"image": "", "title": "vazia"}, "lixo", None,
+    {"encoding_format": "png", "height": "711", "image": "https://cdn.org/b.png", "thumbnail": "data:x", "title": "PNG", "width": "474"}]})
+
+
+class DuckDuckGoImagesTests(unittest.TestCase):
+    def test_vqd_in_different_formats(self):
+        self.assertEqual(web.parse_ddg_vqd('x,rl="us-en",vqd="4-224362605845601136254153052658356626461",safe_ddg=0'),
+                         "4-224362605845601136254153052658356626461")
+        self.assertEqual(web.parse_ddg_vqd("DDG.deep.initialize('/d.js?q=a&vqd=4-1234567890&bing_market=en-US')"), "4-1234567890")
+        self.assertEqual(web.parse_ddg_vqd("vqd='3-998877'"), "3-998877")
+        self.assertEqual(web.parse_ddg_vqd('{"vqd": "4-55"}'), "")             # chave JSON com aspas: não é o formato da página
+        self.assertEqual(web.parse_ddg_vqd("<html>sem token</html>"), "")
+
+    def test_parse_results_filters_and_orders(self):
+        r = web.parse_ddg_images(DDG_JSON)
+        self.assertEqual([x["url"] for x in r], ["https://a-z-animals.com/media/2023/02/iStock-1442909618-2048x1280.jpg",
+                                                 "https://cdn.org/b.png", "https://cdn.org/sem-extensao?id=7", "https://cdn.org/gato.webp"])
+        self.assertEqual(r[0]["title"], "Orange Tabby Cats: Everything You Need to Know - A-Z Animals (3924x2453)")
+        self.assertEqual(r[0]["thumb"], "https://tse2.mm.bing.net/th/id/OIP.kDyLNcki7q2S60Ae9_CrdQHaEo?r=0&pid=Api")
+        self.assertEqual(r[1], {"title": "PNG (474x711)", "url": "https://cdn.org/b.png", "thumb": ""})
+        self.assertEqual(r[2], {"title": "Sem campos & extras", "url": "https://cdn.org/sem-extensao?id=7", "thumb": ""})
+        self.assertEqual(web.parse_ddg_images('{"results": []}'), [])
+        for bad in ('{"challenge": {"cc": "sre"}}', "<html>", '["x"]', '{"results": "x"}'):
+            with self.assertRaises(web.WebError):
+                web.parse_ddg_images(bad)
+
+    def test_requests_go_through_the_single_exit_with_the_fixed_referer(self):
+        seen = []
+
+        def fake(url, accept, data=None, limit=web.MAX_BYTES, force_tor=False, referer=None):
+            seen.append((url, referer))
+            if "i.js" in url:
+                return "application/x-javascript", "utf-8", DDG_JSON.encode()
+            return "text/html", "utf-8", b'<script>vqd="4-123",safe_ddg=0</script>'
+        with mock.patch.object(web, "_request", side_effect=fake):
+            r = web._ddg_images("gato laranja", 2)
+        self.assertEqual(len(r), 2)
+        self.assertEqual(seen[0], ("https://duckduckgo.com/?q=gato+laranja&iax=images&ia=images", None))
+        self.assertEqual(seen[1], ("https://duckduckgo.com/i.js?l=wt-wt&o=json&q=gato+laranja&vqd=4-123&f=,,,,,&p=1",
+                                   "https://duckduckgo.com/"))
+        out = None
+        with mock.patch.object(web, "_request", side_effect=fake), mock.patch.object(web, "_web_images", lambda q, n: []), \
+                mock.patch.object(web, "_commons_images", lambda q, n: []):
+            out = web.search_images("gato", 6)
+        self.assertIn("1. [ddg] Orange Tabby Cats: Everything You Need to Know - A-Z Animals (3924x2453)\n"
+                      "https://a-z-animals.com/media/2023/02/iStock-1442909618-2048x1280.jpg\n"
+                      "(miniatura, só se a original falhar: https://tse2.mm.bing.net/", out)
+
+    def test_ddg_failures_fall_back_to_bing(self):
+        for page, js in ((b"<html>bloqueado</html>", None), (b'vqd="4-1"', b'{"challenge": {}}'), (b'vqd="4-1"', None)):
+            def fake(url, accept, data=None, limit=web.MAX_BYTES, force_tor=False, referer=None, page=page, js=js):
+                if "bing.com" in url:
+                    return "text/html", "utf-8", BING_SAMPLE.encode()
+                if "i.js" in url:
+                    if js is None:
+                        raise web.WebError("HTTP 403 em i.js")
+                    return "application/json", "utf-8", js
+                return "text/html", "utf-8", page
+            with mock.patch.object(web, "_request", side_effect=fake), mock.patch.object(web, "_commons_images", lambda q, n: []):
+                out = web.search_images("gato", 3)
+            self.assertTrue(out.startswith("1. [bing] Gato fofo\nhttps://a.org/gato.jpg"), out)
+
+    def test_referer_header_only_when_asked_and_no_cookies(self):
+        captured = []
+
+        class Opener:
+            def open(self, req, timeout):
+                captured.append(dict(req.header_items()))
+                raise urllib.error.URLError("parou aqui")
+        with mock.patch.object(web, "_opener", Opener()), mock.patch.object(web, "check_url", lambda u: None):
+            for ref in (None, web.DDG_URL):
+                with self.assertRaises(web.WebError):
+                    web._request("https://duckduckgo.com/i.js", "application/json", referer=ref)
+        self.assertEqual(captured[0], {"User-agent": web.UA, "Accept": "application/json"})
+        self.assertEqual(captured[1], {"User-agent": web.UA, "Accept": "application/json", "Referer": "https://duckduckgo.com/"})
+        self.assertFalse(any(isinstance(h, urllib.request.HTTPCookieProcessor) for h in web._opener.handlers + web._tor_opener.handlers))
 
 
 class ImageTests(unittest.TestCase):
@@ -290,7 +426,7 @@ class KnownUrlGateTests(unittest.TestCase):
         return {"message": {"tool_calls": [{"function": {"name": name, "arguments": args}}]}}
 
     def test_show_image_with_an_invented_url_is_refused_then_works_after_a_search(self):
-        found = "1. [web] Gato\nhttps://cdn.site.org/gatos/g1.jpg?utm_source=x&w=800\n(se não carregar, miniatura: https://ts1.mm.bing.net/th?id=OIP.1&pid=15.1)"
+        found = "1. [web] Gato\nhttps://cdn.site.org/gatos/g1.jpg?utm_source=x&w=800\n(miniatura, só se a original falhar: https://ts1.mm.bing.net/th?id=OIP.1&pid=15.1)"
         steps = [
             lambda m: self.call("show_image", url="https://inventado.org/gato.jpg"),                # antes de pesquisar: recusado
             lambda m: self.call("search_images", query="gato"),
@@ -510,8 +646,9 @@ class EmptyAnswerTests(unittest.TestCase):
         self.assertEqual(msgs[-1]["content"], "Oi!")
 
     def test_no_nudge_when_a_visible_answer_already_exists(self):
-        # a resposta "OK" da conferência de imagens (gravada vazia) não dispara o empurrão
-        steps = [lambda m: {"message": {"content": "Veja ![g](https://img.org/g.png)"}}, lambda m: {"message": {"content": "OK"}}]
+        # depois de uma conferência que reprovou a imagem, um "OK" (gravado vazio) não dispara o empurrão de resposta vazia
+        steps = [lambda m: {"message": {"content": "Veja ![g](https://img.org/g.png)"}}, lambda m: {"message": {"content": "OK"}},
+                 lambda m: {"message": {"content": "Sem imagem."}}]
         it, events, sent = iter(steps), [], []
 
         def stream(msgs, tools):
@@ -519,9 +656,11 @@ class EmptyAnswerTests(unittest.TestCase):
             return iter([next(it)(msgs)])
         web._image_cache.clear()
         with mock.patch.object(web, "_request", return_value=("image/png", "utf-8", _png(10, 10))), tempfile.TemporaryDirectory() as d:
-            agent.run_turn([{"role": "user", "content": "https://img.org/g.png"}], stream, events.append,
-                           lambda n, a: (True, "", None), Path(d), tools=agent.available_tools(True, True), vision=True)
+            agent.run_turn([{"role": "tool", "content": "https://img.org/g.png"}, {"role": "user", "content": "um gato"}], stream,
+                           events.append, lambda n, a: (True, "", None), Path(d), tools=agent.available_tools(True, True),
+                           describe=lambda u, data: "Um cão.", judge=lambda u, r, d: (False, "é um cão"))
         msgs = [e["message"] for e in events if e["type"] == "message"]
-        self.assertEqual(len(sent), 2)
-        self.assertEqual(msgs[-1], {"role": "assistant", "content": ""})
+        self.assertEqual(len(sent), 3)
+        self.assertEqual([m["content"] for m in msgs if m["role"] == "assistant" and not m.get("tool_calls")],
+                         ["Veja ![g](https://img.org/g.png)", "", "Sem imagem."])
         self.assertNotIn("system_note", json.dumps(msgs))

@@ -144,6 +144,9 @@
   details.seen .seen-body { display:flex; gap:10px; padding:4px 12px 10px; align-items:flex-start; }
   details.seen img { width:96px; max-height:96px; object-fit:cover; border-radius:6px; border:1px solid var(--border); flex:none; }
   details.seen p { margin:0; white-space:pre-wrap; word-break:break-word; color:var(--text); }
+  details.seen p.verdict { margin-top:6px; font-weight:600; }
+  details.seen p.verdict.ok { color:#3fa26b; }
+  details.seen p.verdict.bad { color:#e46d80; }
   figure.chat-img img { max-width:100%; border-radius:10px; border:1px solid var(--border); display:block; object-fit:contain; }
   figure.chat-img figcaption { color:var(--muted); font-size:13px; padding:4px 2px 0; }
   .msg.error { background:transparent; border:1px solid #c0475a; color:#e46d80; align-self:flex-start; }
@@ -152,8 +155,9 @@
   details.think summary { cursor:pointer; }
   body:not(.show-research) details.tool.research { display:none; }
   /* resposta trocada depois da conferência de imagens (E8): some; com "Mostrar pesquisas", aparece apagada */
-  body:not(.show-research) .chat-row.superseded { display:none; }
-  .chat-row.superseded { opacity:.45; }
+  body:not(.show-research) .chat-row.superseded, body:not(.show-research) .chat-row.narration,
+  body:not(.show-research) figure.chat-img.rejected { display:none; }
+  .chat-row.superseded, .chat-row.narration, figure.chat-img.rejected { opacity:.45; }
   details.tool { align-self:flex-start; max-width:92%; width:calc(100% - var(--av) - 10px); border:1px solid var(--border); border-radius:10px; background:var(--panel); font-size:13px; }
   details.tool > summary { cursor:pointer; padding:8px 12px; color:var(--muted); font-family:ui-monospace, Menlo, Consolas, monospace; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   details.tool.done > summary::before { content:"✓ "; color:#3fb27f; }
@@ -941,6 +945,8 @@ function addFigure(block, a) {
   if (!/^https?:\/\//i.test(a.url || "")) return;
   const fig = document.createElement("figure");
   fig.className = "chat-img";
+  fig.dataset.url = a.url;
+  reviewState.figs.push(fig);
   fig.style.alignSelf = { center: "center", right: "flex-end" }[a.align] || "flex-start";
   if (!a.align || a.align === "left") fig.style.marginLeft = "calc(var(--av) + 10px)";   // alinha com os balões, ao lado da foto
   const img = document.createElement("img");
@@ -973,18 +979,22 @@ function fillResult(block, text) {
   else if (["view_image", "review_images"].includes(block._call?.name)) addSeen(block, text);
 }
 
-// O que o modelo de visão viu: a descrição que o agente recebeu, sempre visível (mesmo com as pesquisas ocultas),
-// com uma miniatura para conferir. O texto vem do resultado da tool (formato do agent.view_image / review_text).
-const SEEN_RE = /\[imagem vista: (\S+)\][^\n]*\n(?:\[Descriç[^\n]*\]\n)?([\s\S]*?)(?=\n- \[imagem vista: |\nPedido do usuário: |\n\[Descrições feitas|$)/g;
+// O que o modelo de visão viu: a descrição que o agente recebeu e a avaliação do juiz (combina ou não com o pedido),
+// sempre visíveis (mesmo com as pesquisas ocultas), com uma miniatura para conferir. O texto vem do resultado da tool
+// (formato do agent.view_image / review_text / approved_text; também o da E8, sem avaliação).
+const SEEN_RE = /\[imagem vista: (\S+)\][^\n]*\n(?:\[Descriç[^\n]*\]\n)?([\s\S]*?)(?:\nAvaliação do sistema: ([^\n]*)|(?=\n- \[imagem vista: |\nPedido do usuário: |\n\[Descrições feitas)|$)/g;
+const SEEN_TAIL_RE = /\n(?:Esta é uma miniatura|O usuário NÃO vê esta imagem)[^\n]*/g;
 function addSeen(block, text) {
   let after = block;
-  for (const [, url, desc] of text.matchAll(SEEN_RE)) {
-    if (!desc.trim() || !/^https?:\/\//i.test(url)) continue;
+  for (const [, url, rawDesc, verdict] of text.matchAll(SEEN_RE)) {
+    const desc = rawDesc.replace(SEEN_TAIL_RE, "").trim();
+    if (!desc || !/^https?:\/\//i.test(url)) continue;
     const d = document.createElement("details");
     d.className = "seen";
     d.open = true;
+    const bad = /^NÃO combina/.test(verdict || ""), good = /^combina/.test(verdict || "");
     const sum = document.createElement("summary");
-    sum.textContent = "👁 O modelo viu: " + desc.trim().split("\n")[0];
+    sum.textContent = (bad ? "👁 ✗ " : good ? "👁 ✓ " : "👁 ") + "O modelo viu: " + desc.split("\n")[0];
     sum.title = url;
     const body = document.createElement("div");
     body.className = "seen-body";
@@ -993,34 +1003,64 @@ function addSeen(block, text) {
     img.alt = "";
     img.loading = "lazy";
     img.referrerPolicy = "no-referrer";
+    const box = document.createElement("div");
     const p = document.createElement("p");
-    p.textContent = desc.trim();
-    body.append(img, p);
+    p.textContent = desc;
+    box.append(p);
+    if (bad || good) {
+      const v = document.createElement("p");
+      v.className = "verdict " + (bad ? "bad" : "ok");
+      v.textContent = bad ? "✗ Não combina com o pedido: " + verdict.replace(/^NÃO combina com o pedido:\s*/, "").replace(/\s*Busque outra imagem[\s\S]*$/, "")
+                          : "✓ Combina com o pedido";
+      box.append(v);
+    }
+    body.append(img, box);
     d.append(sum, body);
     after.after(d);
     after = d;
   }
 }
 
-// Conferência de imagens (E8): depois de um review_images, uma resposta com texto substitui a anterior (que mostrava
-// uma imagem que não servia) e a anterior some; uma resposta vazia (o "OK" do modelo) mantém a anterior.
-const reviewState = { last: null, target: null };
+// Conferência de imagens (E8/E9): depois de uma conferência que reprovou imagens (review_images com `rejected`), ou
+// do lembrete "você não mostrou as imagens" (system_note com `replace`), uma resposta com texto substitui a anterior,
+// que some; as figuras do show_image reprovadas neste pedido também somem. Uma resposta vazia (o "OK" da E8) mantém
+// a anterior. A conferência que só registra imagens aprovadas (`rejected` vazio) não troca nada.
+const reviewState = { last: null, target: null, figs: [] };
+function replacesAnswer(c) {
+  const fn = c.function || {}, a = fn.arguments;
+  if (fn.name === "system_note") return !!(a && typeof a === "object" && a.replace === true);
+  if (fn.name !== "review_images") return false;
+  return !a || typeof a !== "object" || !("rejected" in a) || (Array.isArray(a.rejected) && a.rejected.length > 0);
+}
 function trackReview(m, el) {
-  if (m.role === "user") { reviewState.last = reviewState.target = null; return; }
+  if (m.role === "user") { reviewState.last = reviewState.target = null; reviewState.figs = []; return; }
   if (m.role !== "assistant") return;
   const calls = m.tool_calls || [];
-  if (calls.some(c => c.function?.name === "review_images")) { reviewState.target = reviewState.last; return; }
+  for (const c of calls) {
+    const rej = c.function?.name === "review_images" && Array.isArray(c.function.arguments?.rejected) ? c.function.arguments.rejected : [];
+    reviewState.figs.forEach(f => { if (rej.includes(f.dataset.url)) f.classList.add("rejected"); });
+  }
+  if (calls.some(replacesAnswer)) { reviewState.target = reviewState.last; return; }
   if (calls.length) return;
   if (m.content && reviewState.target) reviewState.target.closest(".chat-row")?.classList.add("superseded");
   if (m.content) reviewState.last = el;
   reviewState.target = null;
 }
 
+// Narração da pesquisa: o texto que o modelo escreve junto de uma chamada de pesquisa ("vou buscar outra…") é parte
+// da pesquisa oculta, não uma resposta. Só se sabe quando a mensagem completa chega (com as tool_calls).
+const NARRATION_TOOLS = new Set(["web_search", "fetch_url", "search_images", "view_image"]);
+function markNarration(m, el) {
+  if (el && (m.tool_calls || []).some(c => NARRATION_TOOLS.has(c.function?.name))) el.closest(".chat-row")?.classList.add("narration");
+}
+
 // Desenha uma mensagem do histórico. `pending` guarda os blocos de tools aguardando resultado.
 function renderMessage(m, pending) {
   if (m.role === "user") { addMsg("user", m.content); trackReview(m); }
   else if (m.role === "assistant") {
-    trackReview(m, m.content ? addMsg("assistant", m.content) : null);
+    const el = m.content ? addMsg("assistant", m.content) : null;
+    markNarration(m, el);
+    trackReview(m, el);
     (m.tool_calls || []).forEach(c => pending.push(addTool(c)));
   } else if (m.role === "tool") {
     const block = pending.shift();
@@ -1055,6 +1095,7 @@ function redraw() {
   }
   const pending = [];
   reviewState.last = reviewState.target = null;
+  reviewState.figs = [];
   history.forEach(m => renderMessage(m, pending));
   scrollDown(true);
 }
@@ -1193,6 +1234,7 @@ async function send(text) {
       if (m.role === "assistant" && cur) {
         render(cur.el, m.content, cur.reasoning, cur.secs, true);
         if (cur.el.closest(".chat-row").classList.contains("blank")) cur.el.closest(".chat-row").remove();
+        markNarration(m, cur.el);
         trackReview(m, cur.el);
         (m.tool_calls || []).forEach(c => pending.push(addTool(c)));
       } else renderMessage(m, pending);

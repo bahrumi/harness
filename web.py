@@ -265,13 +265,17 @@ _tor_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _Sock
 _opener.addheaders = _tor_opener.addheaders = []
 
 
-def _request(url: str, accept: str, data: dict = None, limit: int = MAX_BYTES, force_tor: bool = False):
-    """Única saída para a internet. Cabeçalhos: só User-Agent genérico e Accept (sem Referer, Accept-Language
-    nem cookies). Com o Tor ligado (ou force_tor), nunca há conexão direta de reserva."""
+def _request(url: str, accept: str, data: dict = None, limit: int = MAX_BYTES, force_tor: bool = False,
+             referer: str = None):
+    """Única saída para a internet. Cabeçalhos: só User-Agent genérico e Accept (sem Accept-Language nem cookies).
+    Com o Tor ligado (ou force_tor), nunca há conexão direta de reserva. `referer` só existe para a API de imagens
+    do DuckDuckGo, que exige a própria página inicial como Referer: é um valor fixo do site, nunca algo do usuário."""
     tor = force_tor or tor_enabled()
     (_check_url_tor if tor else check_url)(url)
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": accept},
-                                 data=urllib.parse.urlencode(data).encode() if data else None)
+    headers = {"User-Agent": UA, "Accept": accept}
+    if referer:
+        headers["Referer"] = referer
+    req = urllib.request.Request(url, headers=headers, data=urllib.parse.urlencode(data).encode() if data else None)
     try:
         with (_tor_opener if tor else _opener).open(req, timeout=TOR_TIMEOUT if tor else TIMEOUT) as r:
             return r.headers.get_content_type(), r.headers.get_content_charset() or "utf-8", r.read(limit)
@@ -282,8 +286,8 @@ def _request(url: str, accept: str, data: dict = None, limit: int = MAX_BYTES, f
 
 
 def _get(url: str, accept: str = "text/html,text/plain,application/json;q=0.9,*/*;q=0.5", data: dict = None,
-         force_tor: bool = False):
-    ctype, charset, raw = _request(url, accept, data, force_tor=force_tor)
+         force_tor: bool = False, referer: str = None):
+    ctype, charset, raw = _request(url, accept, data, force_tor=force_tor, referer=referer)
     try:
         return ctype, raw.decode(charset, errors="replace")
     except LookupError:
@@ -481,23 +485,109 @@ def _web_images(query: str, n: int) -> list:
     return parse_bing_images(body)[:n]
 
 
+DDG_URL = "https://duckduckgo.com/"
+# O token vqd aparece na página de busca como vqd="4-123…" (atribuição em JS), vqd='…' ou vqd=4-123…& (numa URL).
+VQD_RE = re.compile(r"""vqd\s*[=:]\s*(?:"([\w-]+)"|'([\w-]+)'|([\w-]+)&)""")
+VIEWABLE_EXT = (".jpg", ".jpeg", ".png")       # o que o view_image aceita: vão primeiro na lista
+OTHER_EXT = (".gif", ".webp", ".bmp", ".tif", ".tiff", ".avif", ".ico", ".heic")
+
+
+def parse_ddg_vqd(html: str) -> str:
+    m = VQD_RE.search(html or "")
+    return next((g for g in m.groups() if g), "") if m else ""
+
+
+def _int(v):
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return 0
+    return n if n > 0 else 0
+
+
+def _image_rank(url: str, fmt: str = "") -> int:
+    """0 = PNG/JPEG (pela extensão ou pelo formato que a busca informa), 1 = desconhecido, 2 = outro formato."""
+    path = urllib.parse.urlparse(url).path.lower()
+    fmt = (fmt or "").lower()
+    if path.endswith(VIEWABLE_EXT) or fmt in ("jpeg", "jpg", "png"):
+        return 0
+    if path.endswith(OTHER_EXT) or fmt:
+        return 2
+    return 1
+
+
+def parse_ddg_images(body: str) -> list:
+    """JSON do i.js do DuckDuckGo: {"results": [{"image", "thumbnail", "title", "width", "height", "url",
+    "encoding_format"…}]}. Tolerante a campos ausentes; SVG e URLs que não são http(s) ficam de fora; PNG e JPEG
+    primeiro (o view_image só aceita esses), sem mudar a ordem dentro de cada grupo. Sem `results`: WebError."""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        data = None
+    results = data.get("results") if isinstance(data, dict) else None
+    if not isinstance(results, list):            # ex.: {"challenge": …}, a verificação anti-robô
+        raise WebError("o DuckDuckGo recusou a busca de imagens (verificação anti-robô ou resposta inesperada)")
+    out = []
+    for r in results:
+        if not isinstance(r, dict):
+            continue
+        url = str(r.get("image") or "").strip()
+        if not url.startswith(("http://", "https://")) or urllib.parse.urlparse(url).path.lower().endswith(".svg") \
+                or str(r.get("encoding_format") or "").lower() == "svg":
+            continue
+        thumb = str(r.get("thumbnail") or "").strip()
+        title = " ".join(htmllib.unescape(str(r.get("title") or "")).split())
+        w, h = _int(r.get("width")), _int(r.get("height"))
+        out.append({"title": title + (f" ({w}x{h})" if w and h else ""), "url": url,
+                    "thumb": thumb if thumb.startswith(("http://", "https://")) else "",
+                    "rank": _image_rank(url, str(r.get("encoding_format") or ""))})
+    out.sort(key=lambda r: r["rank"])
+    return [{k: v for k, v in r.items() if k != "rank"} for r in out]
+
+
+def _ddg_images(query: str, n: int) -> list:
+    """DuckDuckGo Imagens: a página de busca dá o token vqd, e o i.js devolve os resultados em JSON. Pelo mesmo
+    _request de sempre (Tor, trava de rede interna, User-Agent genérico, sem cookies); o Referer é o fixo do site."""
+    _, page = _get(DDG_URL + "?" + urllib.parse.urlencode({"q": query, "iax": "images", "ia": "images"}))
+    vqd = parse_ddg_vqd(page)
+    if not vqd:
+        raise WebError("o DuckDuckGo não devolveu o token da busca de imagens (pode ter bloqueado a consulta)")
+    params = {"l": "wt-wt", "o": "json", "q": query, "vqd": vqd, "f": ",,,,,", "p": "1"}
+    _, body = _get(DDG_URL + "i.js?" + urllib.parse.urlencode(params, safe=","), "application/json,*/*;q=0.5",
+                   referer=DDG_URL)
+    return parse_ddg_images(body)[:n]
+
+
+def _same_image(url: str) -> str:
+    p = urllib.parse.urlsplit(url)
+    return f"{p.netloc.lower()}{urllib.parse.unquote(p.path)}?{p.query}"
+
+
 def search_images(query: str, n: int = 6, source: str = "all") -> str:
-    """source: 'web' (qualquer site), 'commons' (licença livre) ou 'all' (padrão: metade de cada, uma cobre a falha da outra)."""
-    sources = {"web": [("web", _web_images)], "commons": [("commons", _commons_images)]}.get(
-        source, [("web", _web_images), ("commons", _commons_images)])
-    per = n if len(sources) == 1 else (n + 1) // 2
-    found, errors = [], []
+    """source: 'all' (padrão: DuckDuckGo, completado por Bing e Commons), 'web' (DuckDuckGo, completado pelo Bing)
+    ou 'commons' (licença livre). Uma fonte só é consultada se as anteriores falharam ou trouxeram menos de `n`."""
+    ddg, bing, commons = ("ddg", _ddg_images), ("bing", _web_images), ("commons", _commons_images)
+    sources = {"web": [ddg, bing], "commons": [commons]}.get(source, [ddg, bing, commons])
+    found, errors, seen = [], [], set()
     for name, fn in sources:
+        if len(found) >= n:
+            break
         try:
-            found += [{**r, "source": name} for r in fn(query, per)]
+            results = fn(query, n)
         except WebError as e:
             errors.append(f"{name}: {e}")
+            continue
+        for r in results:
+            key = _same_image(r["url"])
+            if key not in seen and len(found) < n:
+                seen.add(key)
+                found.append({**r, "source": name})
     if not found:
         raise WebError("nenhuma imagem encontrada" + (f" ({'; '.join(errors)})" if errors else ""))
     lines = []
-    for i, r in enumerate(found[:n], 1):
+    for i, r in enumerate(found, 1):
         lines.append(f"{i}. [{r['source']}] {r['title'] or '(sem título)'}\n{r['url']}"
-                     + (f"\n(se não carregar, miniatura: {r['thumb']})" if r["thumb"] else ""))
+                     + (f"\n(miniatura, só se a original falhar: {r['thumb']})" if r["thumb"] else ""))
     return "\n\n".join(lines)
 
 

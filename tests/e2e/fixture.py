@@ -35,8 +35,9 @@ def _chunks(item):
 
 class FakeOllama:
     """Servidor HTTP que imita o Ollama. `script` é uma lista de respostas (uma por chamada de chat) ou uma função
-    (corpo_da_requisição) -> resposta. Chamadas estruturadas (corpo com `format`: o validador) respondem
-    `structured_reply` (padrão: {}, que o validador lê como "unsure") e o corpo delas fica em `structured`.
+    (corpo_da_requisição) -> resposta. Chamadas estruturadas (corpo com `format`: o validador e o juiz de imagens)
+    respondem `structured_reply` (um dict ou uma função corpo -> dict; padrão: {}, que o validador lê como "unsure" e o
+    juiz como "não sei") e o corpo delas fica em `structured`.
     `requests` guarda o corpo JSON de cada chamada de chat sem `format`. `POST /api/show` (capacidades) responde
     `model_caps[modelo]` se houver (None = 404, modelo desconhecido), senão `capabilities` (padrão: sem "vision"); o
     corpo fica em `shows`. `GET /api/tags` lista `models` (nome ou dict com digest/modified_at)."""
@@ -75,7 +76,8 @@ class FakeOllama:
                     out = json.dumps({"capabilities": list(caps)}).encode()
                 elif "format" in body:
                     fake.structured.append(body)
-                    out = (json.dumps({"message": {"content": json.dumps(fake.structured_reply)}}) + "\n").encode()
+                    reply = fake.structured_reply(body) if callable(fake.structured_reply) else fake.structured_reply
+                    out = (json.dumps({"message": {"content": json.dumps(reply)}}) + "\n").encode()
                 else:
                     out = "".join(json.dumps(c) + "\n" for c in fake.next_reply(body)).encode()
                 try:
