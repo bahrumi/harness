@@ -307,6 +307,10 @@
     <label class="check"><input type="checkbox" id="showResearch"> Mostrar pesquisas</label>
     <p class="hint">As pesquisas (busca, leitura de páginas, imagens) ficam ocultas e só aparece uma linha de status enquanto o modelo trabalha. Marque para ver os blocos.</p>
   </div>
+  <div class="field">
+    <label class="check"><input type="checkbox" id="safeSearch"> Busca segura (SafeSearch)</label>
+    <p class="hint">Filtra conteúdo adulto nas buscas do agente (DuckDuckGo e Bing). Desmarcado, as buscas vêm sem filtro. Fica guardada no servidor e vale para todas as abas. <span id="safeMsg"></span></p>
+  </div>
   <h3>Amostragem</h3>
   <p>A amostragem controla a "criatividade" e a repetição do modelo. Campo vazio = não manda nada: vale o que o modelo já define. Fica guardada no servidor e vale para todas as abas.</p>
   <div class="presets">
@@ -809,8 +813,14 @@ async function loadSampling() {
     const j = await api("GET", "/api/settings");
     sampPresets = j.sampling_presets || sampPresets;
     fillSampling(j.sampling);
+    $("safeSearch").checked = j.safe_search !== false;
   } catch (e) { cfgMsg("Não foi possível carregar a amostragem: " + e.message, "bad"); }
 }
+$("safeSearch").addEventListener("change", async e => {
+  const want = e.target.checked;
+  try { const j = await api("PUT", "/api/settings", { safe_search: want }); e.target.checked = j.safe_search !== false; $("safeMsg").textContent = "Salvo."; }
+  catch (err) { e.target.checked = !want; $("safeMsg").textContent = "Erro: " + err.message; }
+});
 $("cfgBtn").addEventListener("click", async () => { cfgMsg(""); $("cfgDlg").showModal(); await loadSampling(); });
 $("cfgClose").addEventListener("click", () => $("cfgDlg").close());
 $("sampThink").addEventListener("click", () => { fillSampling(sampPresets.think); cfgMsg("Preenchido (ainda não salvo)."); });
@@ -1245,6 +1255,8 @@ async function send(text) {
       showUsage(ev);
     } else if (ev.type === "validation") {
       if (pending[0]) showValidation(ev, pending[0]);
+    } else if (ev.type === "notice") {          // aviso do harness (ex.: limite de passos), só na tela, não é erro
+      addMsg("note", ev.message);
     } else if (ev.type === "error") {
       failed = true;
       addMsg("error", "Erro: " + ev.message);

@@ -15,6 +15,9 @@ RESERVE_TOKENS = 2500        # espaço para a resposta (e o raciocínio)
 ERROR_LINE_RE = re.compile(r"error|erro|fatal|not found|não encontrado|denied|negad|failed|falh|cannot|undefined|traceback", re.I)
 MAX_ACTIONS_IN_SUFFIX = 6
 SYNTHETIC_TOOLS = ("system_note", "check_images", "review_images")   # chamadas inventadas pelo harness: não são ações do modelo
+# Raciocínio devolvido ao modelo (E10, P6): o `thinking` dos últimos passos do pedido atual, cortado.
+KEEP_THINKING_STEPS = 2
+MAX_THINKING_CHARS = 1200
 
 
 
@@ -174,13 +177,18 @@ def compact_history(history):
     return out
 
 
+STATE_HEAD = ("[Nota do sistema: estado do pedido atual. Não é saída da ferramenta acima nem mensagem do usuário.]")
+
+
 def state_block(msgs, request_text: str = "") -> str:
-    """Texto 'onde estamos' para o fim do prompt de sistema: o que já foi feito neste pedido e o que falhou."""
+    """Nota 'onde estamos': o que já foi feito neste pedido e o que falhou. Vai no fim do último resultado de tool
+    da cópia enviada ao modelo (with_state), e não no prompt de sistema: assim o prompt fica idêntico em todos os
+    passos (o Ollama reaproveita o cache do prefixo) e o lembrete fica perto de onde o modelo vai escrever."""
     steps = _collect_actions(msgs[_last_user(msgs) + 1:])
     if not steps:
         return ""
     shown = steps[-12:]
-    lines = ["", "", "## Estado do pedido atual (gerado pelo sistema)"]
+    lines = [STATE_HEAD]
     if request_text.strip():
         lines.append("Pedido: " + json.dumps(request_text.strip()[:200], ensure_ascii=False))
     lines.append("Ações que você já executou neste pedido, da mais antiga para a mais recente:")
@@ -196,9 +204,40 @@ def state_block(msgs, request_text: str = "") -> str:
     return "\n".join(lines)
 
 
+def with_state(msgs, block: str):
+    """Cópia com a nota de estado (`block`, do state_block calculado sobre as mensagens puras) no fim do ÚLTIMO
+    resultado de tool do pedido atual. Não cria mensagem nova: uma mensagem `user` no meio do pedido seria, para o
+    template do Qwen, uma pergunta nova (muda a "última pergunta" e descarta o raciocínio). A nota diz que é do
+    sistema, como a linha de autoria do attribute_tool_results diz quem executou a ação."""
+    if not block:
+        return list(msgs)
+    cur = _last_user(msgs)
+    last = max((i for i in range(cur + 1, len(msgs)) if msgs[i].get("role") == "tool"), default=None)
+    out = list(msgs)
+    if last is not None:
+        out[last] = {**out[last], "content": (out[last].get("content") or "") + "\n\n" + block}
+    return out
+
+
+def with_thinking(msgs, recent):
+    """Cópia em que as mensagens do assistente em `recent` ([(mensagem, raciocínio)], as do pedido atual, identificadas
+    pelo próprio objeto) levam de volta o `thinking` que o modelo produziu, cortado em MAX_THINKING_CHARS. É o que o
+    template do Qwen3.5 no Ollama espera: ele re-renderiza o <think> das mensagens do assistente depois da última
+    pergunta. Qualquer outro `thinking` (ex.: vindo do navegador no /api/chat sem estado) sai. Só a cópia muda."""
+    keep = {id(m): t for m, t in recent}
+    out = []
+    for m in msgs:
+        if id(m) in keep:
+            m = {**m, "thinking": _clip(keep[id(m)].strip(), MAX_THINKING_CHARS)}
+        elif "thinking" in m:
+            m = {k: v for k, v in m.items() if k != "thinking"}
+        out.append(m)
+    return out
+
+
 def _size(msgs, tools_chars: int) -> int:
-    return int(tools_chars + sum(len(m.get("content") or "") + sum(len(json.dumps(c)) for c in m.get("tool_calls") or []) + 12
-                                 for m in msgs))
+    return int(tools_chars + sum(len(m.get("content") or "") + len(m.get("thinking") or "")
+                                 + sum(len(json.dumps(c)) for c in m.get("tool_calls") or []) + 12 for m in msgs))
 
 
 def estimate_tokens(msgs, tools) -> int:
@@ -213,7 +252,8 @@ def _clip(text: str, n: int) -> str:
 
 def fit_context(msgs, tools, num_ctx: int):
     """Cabe a conversa na janela ANTES de o Ollama cortar sozinho. Devolve (mensagens, foi_compactado).
-    Ordem: encurta saídas antigas de tools do pedido atual; tira as rodadas antigas da conferência de imagens; depois
+    Ordem: encurta saídas antigas de tools do pedido atual; tira o raciocínio devolvido (P6); tira as rodadas antigas
+    da conferência de imagens; depois
     descarta os turnos mais antigos; por fim encurta o que sobrou. Nunca mexe no prompt de sistema nem remove o
     pedido atual."""
     budget = max(1000, num_ctx - RESERVE_TOKENS) * CHARS_PER_TOKEN
@@ -230,9 +270,14 @@ def fit_context(msgs, tools, num_ctx: int):
             msgs[i]["content"] = _clip(msgs[i].get("content") or "", limit)
         if _size(msgs, tools_chars) <= budget:
             return msgs, True
+    if any("thinking" in m for m in msgs):
+        for m in msgs:
+            m.pop("thinking", None)
+        if _size(msgs, tools_chars) <= budget:
+            return msgs, True
     # Conferência de imagens em várias rodadas (E9): o que veio antes da última conferência que reprovou imagens
     # (buscas, descrições e respostas já trocadas) sai da cópia. Fica a última resposta, que o modelo vai reescrever;
-    # a conferência lista as imagens reprovadas e o "Estado do pedido atual" (no prompt) lista as ações.
+    # a conferência lista as imagens reprovadas e a nota de estado (no fim do último resultado) lista as ações.
     rounds = [i for i in range(cur + 1, len(msgs)) if msgs[i].get("role") == "assistant"
               and any(replaces_answer(c) for c in msgs[i].get("tool_calls") or [])]
     if rounds:
@@ -288,7 +333,9 @@ ECHO_LINE_RE = re.compile(
     r"|\[imagem vista: "
     r"|Avaliação do sistema: "
     r")", re.I)
-STATE_HEAD_RE = re.compile(r"^\s*(?:#{1,6}\s*)?Estado do pedido atual \(gerado pelo sistema\)\s*$", re.I)
+# o cabeçalho da nota de estado (E10) e o antigo, do fim do prompt de sistema (até a E9)
+STATE_HEAD_RE = re.compile(r"^\s*(?:(?:#{1,6}\s*)?Estado do pedido atual \(gerado pelo sistema\)\s*"
+                           r"|\[Nota do sistema: estado do pedido atual\b.*)$", re.I)
 # linhas que o state_block escreve logo depois do cabeçalho
 STATE_LINE_RE = re.compile(
     r"^\s*(?:Pedido: \"|Ações que você já executou neste pedido|\d+\. .*→ (?:ok|FALHOU|sem resultado)"

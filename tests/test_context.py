@@ -151,10 +151,14 @@ class RunTurnContextTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "x").write_text("")
             sent, _ = self.run_it([{"role": "user", "content": "compile"}], steps)
-        self.assertNotIn("(gerado pelo sistema)", sent[0][0]["content"])
-        self.assertIn("## Estado do pedido atual (gerado pelo sistema)", sent[1][0]["content"])
-        self.assertIn('Pedido: "compile"', sent[1][0]["content"])
-        self.assertIn("1. run_command g++ a.cpp → FALHOU", sent[1][0]["content"])
+        self.assertNotIn("estado do pedido atual.", json.dumps(sent[0], ensure_ascii=False))
+        self.assertEqual(sent[0][0], sent[1][0])                                   # prompt de sistema idêntico (P1)
+        last = sent[1][-1]
+        self.assertEqual(last["role"], "tool")
+        self.assertTrue(last["content"].startswith("[Resultado da ferramenta run_command que VOCÊ"))   # autoria primeiro
+        self.assertIn("\n\n" + context.STATE_HEAD + '\nPedido: "compile"', last["content"])
+        self.assertIn("1. run_command g++ a.cpp → FALHOU", last["content"])
+        self.assertEqual([m["role"] for m in sent[1]], ["system", "user", "assistant", "tool"])   # nenhuma mensagem nova
 
     def test_images_found_in_an_old_turn_can_still_be_shown(self):
         history = (turn("busque", [(call("search_images", query="gato"), "1. [web] Gato\nhttps://cdn.org/gato.jpg")], "achei") +

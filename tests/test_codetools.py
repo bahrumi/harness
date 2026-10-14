@@ -365,7 +365,7 @@ class RunTurnEditTests(Base):
         results = [e["message"]["content"] for e in events if e["type"] == "message" and e["message"]["role"] == "tool"]
         self.assertIn("   3|   printf", results[0])
         self.assertEqual(results[1], "Editado a.cpp: linhas 3–3")
-        self.assertIn("2. edit_file a.cpp → ok", sent[-1][0]["content"])
+        self.assertIn("2. edit_file a.cpp → ok", sent[-1][-1]["content"])         # nota de estado no último resultado
 
     def test_prompt_tells_to_edit_instead_of_rewrite(self):
         self.assertIn("edit_file", agent.DEFAULT_SYSTEM_PROMPT)

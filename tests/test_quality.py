@@ -92,7 +92,7 @@ class EchoFilterTests(unittest.TestCase):
                 {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "run_command", "arguments": {"command": "make"}}}]},
                 {"role": "tool", "tool_name": "run_command", "content": "[exit 2]\nerro: falta main"}]
         block = context.state_block(msgs, "compile").strip()
-        self.assertIn("## Estado do pedido atual (gerado pelo sistema)", block)
+        self.assertTrue(block.startswith(context.STATE_HEAD))
         self.assertEqual(context.strip_echo(block + "\n\nCorrigi o Makefile."), "Corrigi o Makefile.")
         self.assertEqual(context.strip_echo("Antes.\n## Estado do pedido atual (gerado pelo sistema)\nDepois."), "Antes.\nDepois.")
 

@@ -20,8 +20,9 @@ from pathlib import Path
 
 import agentsmd
 import web
-from context import (_collect_actions, _last_user, attribute_tool_results, compact_history, drop_images, estimate_tokens, fit_context,
-                     state_block, strip_echo)
+from context import (KEEP_THINKING_STEPS, _collect_actions, _last_user, action_label, action_outcome, attribute_tool_results,
+                     compact_history, drop_images, estimate_tokens, fit_context, state_block, strip_echo, with_state,
+                     with_thinking)
 from concurrent.futures import ThreadPoolExecutor
 
 MAX_OUTPUT = 8000
@@ -139,6 +140,11 @@ class ToolError(Exception):
 
 class DescribeError(Exception):
     """O modelo de imagem do perfil não conseguiu descrever a imagem (Ollama falhou ou respondeu vazio)."""
+
+
+class ToolFormatError(Exception):
+    """O Ollama não conseguiu ler a chamada de ferramenta que o modelo escreveu (erro do parser no meio do stream).
+    O stream do servidor levanta esta exceção em vez de um erro genérico: o run_turn tenta de novo, com uma nota."""
 
 
 # Dados privados do harness (histórico de TODAS as sessões, perfis, prompt). As tools de arquivo nunca os alcançam,
@@ -604,11 +610,43 @@ def _run_command(workspace: Path, command: str, sudo_password) -> str:
     return _truncate(f"[exit {p.returncode}]\n{out}" if out else f"[exit {p.returncode}]")
 
 
-# Modelos pequenos às vezes escrevem a chamada como texto (<image>{...}</image>, <tool_call>{...}</tool_call>)
-# em vez de usar o mecanismo de tool call. Só aceitamos isso para tools de leitura/exibição: nunca run_command
-# nem write_file/edit_file, para que um texto vindo de uma página da web não consiga disparar uma ação perigosa.
+# Modelos pequenos às vezes escrevem a chamada como texto em vez de usar o mecanismo de tool call: em JSON
+# (<tool_call>{"name": …, "arguments": …}</tool_call>, o formato do Qwen3, às vezes com vírgula sobrando) ou em XML
+# (<tool_call><function=NOME><parameter=ARG>valor</parameter></function></tool_call>, o formato do Qwen3.5 e do
+# Qwen3-Coder). Só aceitamos isso para tools de leitura/exibição e oferecidas: nunca run_command nem
+# write_file/edit_file, para que um texto vindo de uma página da web não consiga disparar uma ação perigosa.
 TEXT_CALL_TOOLS = WEB_TOOLS | {"list_dir", "read_file", "search"}
 TEXT_CALL_RE = re.compile(r"<(tool_call)>\s*(.*?)\s*</\1>", re.S)
+XML_FUNCTION_RE = re.compile(r"^<function=([^>\s]+)\s*>(.*?)(?:</function>)?$", re.S)
+XML_PARAM_RE = re.compile(r"<parameter=([^>\s]+)\s*>(.*?)</parameter>", re.S)
+TRAILING_COMMA_RE = re.compile(r",(\s*[}\]])")
+
+
+def _loads_lenient(text: str):
+    """json.loads que também aceita vírgula sobrando antes de } ou ] (limpeza simples, sem json5)."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        return json.loads(TRAILING_COMMA_RE.sub(r"\1", text))
+
+
+def _parse_text_call(body: str):
+    """(nome, argumentos) de um corpo de <tool_call> em JSON ou XML; ValueError se não der para ler."""
+    m = XML_FUNCTION_RE.match(body)
+    if m:
+        args = {}
+        for key, value in XML_PARAM_RE.findall(m.group(2)):
+            # como o parser do Ollama: tira uma quebra de linha no começo e uma no fim
+            value = value[1:] if value.startswith("\n") else value
+            args[key] = value[:-1] if value.endswith("\n") else value
+        return m.group(1), args
+    data = _loads_lenient(body)
+    if not isinstance(data, dict):
+        raise ValueError("não é um objeto")
+    name, args = data.get("name"), data.get("arguments") or {}
+    if isinstance(args, str):
+        args = _loads_lenient(args)
+    return name, args
 
 
 def extract_text_calls(content: str, offered: set):
@@ -616,19 +654,10 @@ def extract_text_calls(content: str, offered: set):
     calls = []
 
     def convert(m):
-        kind, body = m.group(1), m.group(2)
         try:
-            data = json.loads(body)
+            name, args = _parse_text_call(m.group(2))
         except ValueError:
             return m.group(0)
-        if not isinstance(data, dict):
-            return m.group(0)
-        name, args = data.get("name"), data.get("arguments") or {}
-        if isinstance(args, str):
-            try:
-                args = json.loads(args)
-            except ValueError:
-                return m.group(0)
         if name not in TEXT_CALL_TOOLS or name not in offered or not isinstance(args, dict):
             return m.group(0)
         calls.append({"function": {"name": name, "arguments": args}})
@@ -788,7 +817,7 @@ Ambiente real (não presuma outro sistema):
 Como ler a conversa:
 - A ÚLTIMA mensagem do usuário, marcada como "Pedido atual", é o que você deve responder agora. As mensagens anteriores são de pedidos já tratados: servem só de contexto. Não responda de novo a elas, não refaça o que já foi feito e não repita comandos já executados, a menos que o pedido atual peça.
 - Respostas antigas podem terminar com "[Ações executadas nesta resposta: ...]": é um resumo do que foi feito (✓ deu certo, ✗ falhou). Se precisar do conteúdo completo, rode a tool de novo.
-- Ao final do seu prompt, se existir, a seção "Estado do pedido atual" lista o que você já fez neste pedido e o que falhou. Use-a para saber em que etapa está e não repita uma tentativa que falhou do mesmo jeito.
+- No fim do último resultado de ferramenta pode vir uma "[Nota do sistema: estado do pedido atual…]": é do sistema (não do usuário) e lista o que você já fez neste pedido e o que falhou. Use-a para saber em que etapa está e não repita uma tentativa que falhou do mesmo jeito.
 
 Como trabalhar:
 - Faça você mesmo. Nunca devolva uma lista de comandos para o usuário rodar: rode-os com run_command.
@@ -825,11 +854,21 @@ MONTHS = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "
 
 
 def now_line(now=None) -> str:
-    """Data e hora de agora, lidas a cada mensagem (o modelo não tem relógio e supõe a data do treinamento)."""
+    """Data e hora de agora (o modelo não tem relógio e supõe a data do treinamento). Vai só nos avisos anexados ao
+    pedido atual (fresh_hint, time_hint): no prompt de sistema vai today_line, sem a hora."""
     now = now or datetime.datetime.now().astimezone()
     off = now.strftime("%z") or "+0000"
     return (f"Data e hora atuais: {WEEKDAYS[now.weekday()]}, {now.day} de {MONTHS[now.month - 1]} de {now.year}, "
             f"{now:%H:%M} (UTC{off[:3]}:{off[3:]})")
+
+
+def today_line(now=None) -> str:
+    """A data de hoje, para o prompt de sistema. Sem hora e minuto (E10, P1): o prompt fica igual em todos os passos
+    e em todos os pedidos do mesmo dia, e o Ollama reaproveita o cache do prefixo (prompt + tools)."""
+    now = now or datetime.datetime.now().astimezone()
+    off = now.strftime("%z") or "+0000"
+    return (f"Data de hoje: {WEEKDAYS[now.weekday()]}, {now.day} de {MONTHS[now.month - 1]} de {now.year} "
+            f"(fuso UTC{off[:3]}:{off[3:]})")
 
 
 FRESH_RE = re.compile(
@@ -847,6 +886,14 @@ def needs_fresh_info(text: str) -> bool:
 
 CURRENT_MARK = ("### Pedido atual do usuário (responda a ESTE; as mensagens acima são de pedidos já tratados "
                 "e servem só de contexto)\n")
+
+
+TIME_RE = re.compile(r"\b(?:que horas|horas s[aã]o|hor[aá]rio (?:atual|de agora)|what time)\b", re.I)
+
+
+def time_hint(now=None) -> str:
+    """Pergunta sobre a hora: a hora exata vai no pedido atual (o prompt de sistema só tem a data)."""
+    return "\n\n[Aviso do sistema, não escrito pelo usuário: " + now_line(now) + ".]"
 
 
 def fresh_hint(now=None) -> str:
@@ -872,7 +919,7 @@ def system_prompt(workspace: Path, personality: str = None, now=None, template: 
     "você não enxerga", ou no fim de um prompt personalizado que não a tenha): a regra de segurança não pode faltar."""
     custom = bool(template and template.strip())
     text = template if custom else DEFAULT_SYSTEM_PROMPT
-    env = environment_info() + "\n" + now_line(now)
+    env = environment_info() + "\n" + today_line(now)
     text = text.replace("{workspace}", str(workspace))
     if "{environment}" in text:
         text = text.replace("{environment}", env)
@@ -912,6 +959,109 @@ def gives_work_back(text: str) -> bool:
         if not lang and any(COMMAND_LINE_RE.match(ln) for ln in body.splitlines()):
             return True
     return False
+
+
+# Devolução explícita mesmo depois de uma ação que deu certo (E10, P2): "você precisa rodar…", "rode você mesmo…".
+# Mais estreita que o gives_work_back: um bloco de shell ou "execute o comando abaixo" depois de um sucesso
+# costuma só ensinar a usar o resultado ("para abrir: ./programa"), e isso é legítimo.
+HANDS_OFF_RE = re.compile(
+    r"voc[eê] (?:mesmo )?(?:precisa|precisar[aá]|vai precisar|deve|dever[aá]|ter[aá] que|tem que|pode) "
+    r"(?:\w+ )?(?:rodar|executar|instalar|compilar|digitar|corrigir|rodá-lo|executá-lo|instalá-lo)\b"
+    r"|\b(?:rode|execute|instale|compile|digite)(?:-[oa]s?)? (?:voc[eê] mesmo|manualmente|no seu terminal|por conta pr[oó]pria)", re.I)
+
+
+def hands_work_off(text: str) -> bool:
+    return bool(HANDS_OFF_RE.search(text))
+
+
+# --- Anúncio sem ação e pedido de permissão para continuar (E10, P2) ---
+# Listas curadas em português (e algumas em inglês, que o Qwen às vezes usa). Só olham as duas últimas frases de uma
+# resposta curta, sem código nem imagem. Despedidas educadas ("se quiser…", "posso ajudar em algo mais?") não contam:
+# elas encerram uma resposta completa (o ollama-agent-harness tirou essas frases da lista porque relançavam à toa).
+ACTION_STEMS = (r"verific|confer|chec|abr|ler\b|le[ir]\w*|rod|execut|compil|test|instal|cri|escrev|edit|corrig|consert|"
+                r"ajust|busc|pesquis|procur|list|baix|olh|ver\b|analis|investig|tent|mostr|atualiz|implement|adicion|"
+                r"remov|apag|renome|mov|copi|configur|inici|come[cç]|faz|fa[cç]|dar uma olhada|examin|consult|acess|"
+                r"carreg|mont|ger|prepar|aplic|reinici|valid|calcul|peg|obt|colet|salv|substitu|inspecion|check|run|"
+                r"open|read|search|look|try|fix|install|creat|writ|edit|build|test|fetch|find")
+ANNOUNCE_RE = re.compile(
+    r"^(?:(?:agora|ent[aã]o|primeiro|em seguida|a seguir|certo|ok|okay|beleza|perfeito|entendi|entendido|bom|pronto|"
+    r"[oó]timo|claro|tudo bem)[,!.:]?\s+)*(?:eu\s+)?"
+    r"(?:vou|irei|vamos|preciso|deixe-me|deixa eu|deixa-me|permita-me|let me|i'll|i will|i'm going to|now i'll)\s+"
+    r"(?:(?:agora|primeiro|ent[aã]o|tamb[eé]m|novamente|de novo|rapidamente|em seguida|logo|now|first)\s+)*"
+    rf"(?:{ACTION_STEMS})", re.I)
+WAIT_RE = re.compile(r"^(?:um momento|s[oó] um (?:momento|instante|minuto)|um instante|aguarde|j[aá] volto|one moment|"
+                     r"just a moment)\b", re.I)
+CONTINUE_STEMS = (r"continu|prossig|prossegu|sig[ao]|seguir|instal|rod|execut|fa[cç]|fizesse|tent|cri|corrij|corrig|"
+                  r"compil|apliq|aplic|implement|termin|conclu|edit|atualiz|baix|test|verifiqu|verific|configur|inici|"
+                  r"come[cç]|ajust|proceed|continue|go ahead|install|run")
+CONTINUE_RE = re.compile(
+    r"(?:\b(?:quer|queria|gostaria|deseja|desejaria|prefere)\s+que\s+eu|\bposso|\bdevo|\bpodemos|\bvamos|"
+    r"\bshall i|\bshould i|\bdo you want me to|\bwould you like me to|\bcan i)\s+"
+    rf"(?:\w+\s+){{0,2}}?(?:{CONTINUE_STEMS})[^?]*\?\s*$"
+    r"|^(?:continuo|prossigo|sigo|posso seguir|posso continuar)\s*\?\s*$", re.I)
+POLITE_RE = re.compile(r"\bse (?:quiser|preferir|precisar|desejar|tiver)|\bcaso (?:queira|prefira|precise|deseje)|"
+                       r"algo mais|mais alguma|posso ajudar|ajudar em|qualquer (?:d[uú]vida|coisa)|fico [àa] disposi[cç][aã]o|"
+                       r"estou [àa] disposi[cç][aã]o|[eé] s[oó] (?:pedir|falar|chamar|avisar)|me avise|let me know|"
+                       r"if you (?:want|need|like)|anything else", re.I)
+SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?…])\s+|\n+")
+MAX_INTENT_TEXT = 400
+
+
+def _last_sentences(text: str, n: int = 2):
+    parts = [p.strip().lstrip("-*>#•0123456789. ").strip("*_ ") for p in SENTENCE_SPLIT_RE.split(text.strip())]
+    return [p for p in parts if p][-n:]
+
+
+def _short_plain(text: str) -> bool:
+    """Resposta curta, sem bloco de código e sem imagem: só nesse caso as heurísticas de intenção valem."""
+    t = (text or "").strip()
+    return bool(t) and len(t) <= MAX_INTENT_TEXT and "```" not in t and not IMG_MD_RE.search(t)
+
+
+def announces_action(text: str) -> bool:
+    """A resposta anuncia uma ação ("Vou verificar o arquivo.", "Agora vou compilar:", "Um momento.") em vez de fazê-la:
+    sem tool call, o texto não executa nada e o pedido acabaria aí."""
+    if not _short_plain(text):
+        return False
+    last = _last_sentences(text)
+    if not last or POLITE_RE.search(last[-1]):
+        return False
+    if text.rstrip().endswith(":") or WAIT_RE.match(last[-1]):
+        return True
+    return any(ANNOUNCE_RE.match(p) for p in last)
+
+
+def asks_to_continue(text: str) -> bool:
+    """A resposta para e pede permissão para continuar algo que o usuário já pediu ("Quer que eu continue?",
+    "Posso prosseguir com a instalação?", "Deseja que eu instale o pacote?"). Ofertas educadas não contam."""
+    if not _short_plain(text):
+        return False
+    return any(p.endswith("?") and CONTINUE_RE.search(p) and not POLITE_RE.search(p) for p in _last_sentences(text))
+
+
+ANNOUNCE_NUDGE = ("Lembrete do sistema: você anunciou uma ação, mas não chamou nenhuma ferramenta, e texto não executa "
+                  "nada. Chame a ferramenta agora; se já terminou, escreva a resposta final completa para o usuário.")
+CONTINUE_NUDGE = ("Lembrete do sistema: você parou para pedir permissão de continuar uma tarefa que o usuário já pediu. "
+                  "Continue você mesmo, com as ferramentas, até concluir, e então escreva a resposta final completa. Só "
+                  "pergunte se precisar de algo que só o usuário pode dar (uma escolha dele, um dado que você não tem ou "
+                  "a confirmação de algo destrutivo); nesse caso, faça a pergunta em uma frase e diga por quê.")
+FORMAT_NUDGE = ("Lembrete do sistema: a sua última chamada de ferramenta veio malformada e não foi executada (o servidor "
+                "do modelo não conseguiu lê-la). Chame de novo pelo mecanismo de tool call, com o nome certo e os "
+                "argumentos completos, uma ferramenta por vez.")
+FINAL_NOTE = ("Lembrete do sistema: {reason}. As ferramentas foram desligadas: não chame nenhuma. Escreva agora, em "
+              "texto e em poucas linhas, para o usuário: o que já foi feito, o que falta e o próximo passo sugerido.")
+REPEAT_NOTE = ("[Nota do sistema: você já fez esta mesma chamada {n} vezes neste pedido e o resultado não mudou. Use o "
+               "resultado que já tem ou mude a abordagem (outros argumentos ou outra ferramenta).]")
+
+# Limites do loop (E10). Cada empurrão gasta um passo do max_steps; a resposta final forçada (P3) é a única chamada
+# a mais. Ordem dos empurrões numa resposta sem tool call: vazia → anúncio/permissão → imagens quebradas →
+# conferência de imagens → "não mostrou imagens" → devolveu trabalho ao usuário.
+MAX_INTENT_NUDGES = 2                # anúncio sem ação + pedido de permissão, somados
+MAX_FORMAT_RETRIES = 1               # erro de formato de tool call vindo do Ollama
+REPEAT_NOTE_AT = 3                   # 3ª chamada idêntica com o mesmo resultado: nota no resultado
+REPEAT_STOP_AT = 5                   # 5ª: encerra com a resposta final forçada
+MAX_ERROR_STREAK = 6                 # ações seguidas que falharam: encerra com a resposta final forçada
+WRITE_TOOLS = {"write_file", "edit_file"}   # uma escrita bem-sucedida zera a contagem das outras chamadas
 
 
 # Depois de uma conferência que reprovou imagens, um modelo pequeno às vezes ainda responde só "OK" (o hábito da E8,
@@ -1087,8 +1237,13 @@ def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 2
         offered.discard("view_image")                  # sem quem descreva, o view_image não existe
     vision = "view_image" in offered
     fixes_left = 2
-    nudges_left = 1
+    nudges_left = 1                                    # devolveu trabalho ao usuário (E1; ampliado na E10)
     empty_nudges_left = 1                              # resposta final vazia: um empurrão por pedido
+    intent_nudges_left = MAX_INTENT_NUDGES             # anunciou uma ação / pediu permissão e não chamou a tool (P2)
+    format_retries_left = MAX_FORMAT_RETRIES           # tool call malformada que o Ollama não leu (P5)
+    repeats = {}                                       # (tool, argumentos canônicos) -> (último resultado, vezes seguidas igual) (P4)
+    error_streak = 0                                   # ações seguidas que falharam (P4)
+    thoughts = []                                      # [(mensagem do assistente, raciocínio)] dos últimos passos (P6)
     show_nudges_left = 1                               # pediu imagens e a resposta não mostrou nenhuma
     more_nudges_left = 2                               # mostrou menos imagens que o pedido (também gasta uma rodada)
     reviews_left = MAX_REVIEW_ROUNDS
@@ -1106,6 +1261,8 @@ def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 2
         trusted = known_urls([msgs[-1]])               # imagens que o próprio usuário mandou não passam pelo juiz
         mark = CURRENT_MARK if len(msgs) > 2 else ""
         hint = fresh_hint() if "web_search" in offered and needs_fresh_info(request_text) else ""
+        if not hint and TIME_RE.search(request_text):
+            hint = time_hint()
         msgs[-1] = {**msgs[-1], "content": mark + request_text + hint}
     wanted = requested_images(request_text)
 
@@ -1136,12 +1293,15 @@ def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 2
         cleaned = remove_images(answer, set(rejected))
         add({"role": "assistant", "content": (cleaned + "\n\n" if cleaned else "") + f'(Não encontrei uma imagem adequada para "{req}".)'})
 
-    for _ in range(max_steps):
+    def call_model(offer):
+        """Uma chamada ao modelo com a cópia trabalhada do contexto. O prompt de sistema (msgs[0]) não muda durante o
+        pedido (P1): o estado vai no fim do último resultado de tool, e o raciocínio recente volta nas mensagens do
+        assistente (P6). Devolve (texto, raciocínio, tool calls)."""
+        send = with_state(attribute_tool_results(with_thinking(msgs, thoughts)), state_block(msgs, request_text))
+        send, compacted = fit_context(send, offer, num_ctx)
+        emit({"type": "usage", "tokens": estimate_tokens(send, offer), "num_ctx": num_ctx, "compacted": compacted})
         content, thinking, calls = "", "", []
-        msgs[0] = {"role": "system", "content": base_system + state_block(msgs, request_text)}
-        send, compacted = fit_context(attribute_tool_results(msgs), tools, num_ctx)
-        emit({"type": "usage", "tokens": estimate_tokens(send, tools), "num_ctx": num_ctx, "compacted": compacted})
-        for chunk in stream(drop_images(send), tools):
+        for chunk in stream(drop_images(send), offer):
             m = chunk.get("message", {})
             if m.get("thinking"):
                 thinking += m["thinking"]
@@ -1150,6 +1310,40 @@ def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 2
                 content += m["content"]
                 emit({"type": "delta", "content": m["content"]})
             calls += m.get("tool_calls") or []
+        return content, thinking, calls
+
+    def finish(reason, notice):
+        """Resposta final garantida (P3): limite de passos, repetição ou erros seguidos. Uma última chamada SEM tools
+        pede o que foi feito, o que falta e o próximo passo, e a resposta vai como mensagem normal; depois, o aviso.
+        Se a conferência de imagens deixou uma imagem reprovada visível, vale o give_up (sem chamada)."""
+        if vision and rejected and any(norm_url(u) in rejected for u in shown_images(answer, msgs[_last_user(msgs) + 1:], announced)):
+            give_up()
+        else:
+            synthetic("system_note", {}, FINAL_NOTE.format(reason=reason))
+            try:
+                text, _, _ = call_model([])
+            except ToolFormatError:
+                text = ""
+            text = strip_echo(strip_think(text))
+            if "show_image" in offered:
+                text = normalize_image_tags(text)
+            if rejected:
+                text = remove_images(text, set(rejected))
+            add({"role": "assistant", "content": text.strip() or f"({notice})"})
+        emit({"type": "notice", "message": notice})
+
+    for _ in range(max_steps):
+        try:
+            content, thinking, calls = call_model(tools)
+        except ToolFormatError:
+            # o parser do Ollama não leu a chamada (P5): uma nova tentativa com uma nota; na segunda, a resposta final
+            if format_retries_left <= 0:
+                finish("a sua chamada de ferramenta veio malformada de novo",
+                       "A chamada de ferramenta do modelo veio malformada duas vezes: o pedido foi encerrado.")
+                return
+            format_retries_left -= 1
+            synthetic("system_note", {}, FORMAT_NUDGE)
+            continue
 
         text_calls = []
         content = strip_echo(strip_think(content))       # o modelo às vezes imita as marcas do harness
@@ -1168,7 +1362,11 @@ def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 2
         if calls:
             reply["tool_calls"] = calls
         add(reply)
+        if thinking.strip():
+            thoughts.append((reply, thinking))
+            del thoughts[:-KEEP_THINKING_STEPS]
         if not calls:
+            before = answer
             answer = reply["content"] or answer
             # Terminou sem escrever nada (só pesquisou, rodou algo ou pensou): o usuário não vê tools nem raciocínio.
             if not answer.strip():
@@ -1177,6 +1375,16 @@ def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 2
                 empty_nudges_left -= 1
                 synthetic("system_note", {}, EMPTY_ANSWER_NUDGE)
                 continue
+            # Anunciou uma ação ("Vou verificar…") ou pediu permissão para continuar, sem chamar nada (P2). O lembrete
+            # troca a resposta (`replace`): a próxima com texto substitui o anúncio na tela e no histórico compactado.
+            if intent_nudges_left > 0 and offered and reply["content"]:
+                nudge = (ANNOUNCE_NUDGE if announces_action(reply["content"])
+                         else CONTINUE_NUDGE if asks_to_continue(reply["content"]) else None)
+                if nudge:
+                    intent_nudges_left -= 1
+                    answer = before
+                    synthetic("system_note", {"replace": True}, nudge)
+                    continue
             # Imagens inline com URL que não carrega (modelos pequenos inventam URLs): devolve o erro e deixa corrigir.
             bad = broken_images(reply["content"], seen_urls) if "show_image" in offered and fixes_left > 0 else []
             if bad:
@@ -1234,13 +1442,16 @@ def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 2
                     synthetic("system_note", {"replace": True}, missing_images_note(len(shown_keys), wanted, approved))
                     continue
             acts = _collect_actions(turn_msgs)
-            # só quando a ÚLTIMA ação falhou: "parou no meio do erro"; uma falha já corrigida não conta
-            if nudges_left > 0 and acts and acts[-1]["ok"] is False and gives_work_back(reply["content"]):
+            # a ÚLTIMA ação falhou e a resposta devolve um comando ("parou no meio do erro"; uma falha já corrigida não
+            # conta), ou deu certo e a resposta manda o usuário fazer o resto ("você precisa rodar…", E10)
+            if nudges_left > 0 and acts and (acts[-1]["ok"] is False and gives_work_back(reply["content"])
+                                             or acts[-1]["ok"] and hands_work_off(reply["content"])):
                 nudges_left -= 1
                 synthetic("system_note", {}, GIVE_BACK_NUDGE)
                 continue
             return
 
+        stop = None
         for call in calls:
             fn = call.get("function", {})
             name, args = fn.get("name", ""), fn.get("arguments") or {}
@@ -1273,15 +1484,33 @@ def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 2
                 else:
                     result = f"Erro: execução negada. {why}".strip()
                 password = None
+            # Repetição (P4): a mesma chamada (nome + argumentos canônicos) com o mesmo resultado. Na 3ª, uma nota no
+            # resultado; na 5ª, a resposta final forçada. Uma escrita bem-sucedida zera as outras contagens
+            # (recompilar depois de editar é legítimo). Erros seguidos de qualquer tipo também encerram.
+            sig = (name, json.dumps(args, sort_keys=True, ensure_ascii=False, default=str))
+            prev, count = repeats.get(sig, (None, 0))
+            count = count + 1 if prev == result else 1
+            ok = action_outcome(result)[0]
+            repeats[sig] = (result, count)
+            if name in WRITE_TOOLS and ok:
+                repeats = {sig: repeats[sig]}
+            error_streak = 0 if ok else error_streak + 1
+            if count >= REPEAT_NOTE_AT:
+                result += "\n" + REPEAT_NOTE.format(n=count)
+            if count >= REPEAT_STOP_AT:
+                stop = (f"você repetiu a mesma chamada ({action_label(call)}) {count} vezes e o resultado não mudou",
+                        "O modelo repetiu a mesma ação sem progresso: o pedido foi encerrado.")
+            elif error_streak >= MAX_ERROR_STREAK:
+                stop = (f"as suas últimas {error_streak} ações falharam seguidas",
+                        f"{error_streak} ações seguidas falharam: o pedido foi encerrado.")
             if skipped:
                 result += (f"\n[Nota do sistema: você pediu {skipped + 1} chamadas de uma vez; só esta foi executada. "
                            "Faça uma por vez e confira o resultado antes da próxima.]")
-            if name == "project_notes" and result.startswith("Anotado"):
-                base_system = system_prompt(workspace, personality, template=system_template, vision=vision)   # a nota já vale neste turno
             tool_msg = {"role": "tool", "tool_name": name, "content": result}
             add(tool_msg)
             seen_urls |= known_urls([tool_msg])
-    # Limite de passos no meio da conferência: nenhuma imagem reprovada pode ficar visível.
-    if vision and rejected and any(norm_url(u) in rejected for u in shown_images(answer, msgs[_last_user(msgs) + 1:], announced)):
-        give_up()
-    emit({"type": "error", "message": f"Limite de {max_steps} passos atingido."})
+        if stop:
+            finish(*stop)
+            return
+    # Limite de passos: a resposta final forçada (no meio da conferência, nenhuma imagem reprovada fica visível).
+    finish(f"o limite de {max_steps} passos deste pedido acabou", f"Limite de {max_steps} passos atingido: o pedido foi encerrado.")

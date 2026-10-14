@@ -404,21 +404,21 @@ class SettingsTests(unittest.TestCase):
     def test_defaults_validation_and_atomic_file(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "settings.json"
-            self.assertEqual(settings.Settings(path).get(), {"tor": True, "tor_commands": False, "sampling": {}})
+            self.assertEqual(settings.Settings(path).get(), {"tor": True, "tor_commands": False, "safe_search": True, "sampling": {}})
             s = settings.Settings(path, default_tor=False)              # TOR=0
-            self.assertEqual(s.get(), {"tor": False, "tor_commands": False, "sampling": {}})
+            self.assertEqual(s.get(), {"tor": False, "tor_commands": False, "safe_search": True, "sampling": {}})
             for bad in ({"tor": "sim"}, {"tor": 1}, {"tor_commands": None}, {"outra": True}, [], "x"):
                 with self.assertRaises(settings.SettingsError, msg=repr(bad)):
                     s.update(bad)
             self.assertFalse(path.exists())
-            self.assertEqual(s.update({"tor": True}), {"tor": True, "tor_commands": False, "sampling": {}})
+            self.assertEqual(s.update({"tor": True}), {"tor": True, "tor_commands": False, "safe_search": True, "sampling": {}})
             self.assertTrue(s.tor)
-            self.assertEqual(json.loads(path.read_text()), {"tor": True, "tor_commands": False, "sampling": {}})
+            self.assertEqual(json.loads(path.read_text()), {"tor": True, "tor_commands": False, "safe_search": True, "sampling": {}})
             self.assertEqual([f.name for f in Path(d).iterdir()], ["settings.json"])
             path.write_text('{"tor": "x", "tor_commands": true}')       # editado à mão: o inválido vale o padrão
-            self.assertEqual(s.get(), {"tor": False, "tor_commands": True, "sampling": {}})
+            self.assertEqual(s.get(), {"tor": False, "tor_commands": True, "safe_search": True, "sampling": {}})
             path.write_text("lixo")
-            self.assertEqual(s.get(), {"tor": False, "tor_commands": False, "sampling": {}})
+            self.assertEqual(s.get(), {"tor": False, "tor_commands": False, "safe_search": True, "sampling": {}})
 
 
 def tool_call(name, **args):

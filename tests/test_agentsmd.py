@@ -196,7 +196,8 @@ class PromptInjectionTests(unittest.TestCase):
         events = []
         agent.run_turn([{"role": "user", "content": "oi"}], stream, events.append, lambda *a: (True, "", None), self.ws)
         self.assertNotIn("AGENTS.md do projeto", seen[0])
-        self.assertIn("- app.py é a entrada", seen[1])
+        self.assertEqual(seen[0], seen[1])                 # E10 (P1): o prompt não muda dentro do pedido
+        self.assertIn("- app.py é a entrada", agent.system_prompt(self.ws))   # vale a partir do próximo pedido
         tool = next(e["message"] for e in events if e.get("message", {}).get("role") == "tool")
         self.assertEqual(tool["content"], "Anotado em AGENTS.md › Estrutura.")
 

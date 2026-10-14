@@ -297,14 +297,14 @@ class ServerTests(unittest.TestCase):
         self.assertTrue(system.startswith("PROMPT GLOBAL em "))
         self.assertNotIn("{workspace}", system)
         self.assertIn("## Ambiente (anexado pelo sistema)", system)               # sem {environment}: a data e o sistema entram mesmo assim
-        self.assertIn("Data e hora atuais:", system)
+        self.assertIn("Data de hoje:", system)
         self.assertTrue(system.endswith("Fale como pirata."))                     # personalidade depois do prompt global
         self.assertLess(system.index("PROMPT GLOBAL"), system.index("Fale como pirata."))
         self.assertNotIn("EXECUTA tarefas", system)
         put("Outro prompt.\n{environment}")
         system = ask()
         self.assertNotIn("anexado pelo sistema", system)                          # com {environment}: no lugar marcado
-        self.assertIn("Data e hora atuais:", system)
+        self.assertIn("Data de hoje:", system)
         self.assertNotIn("Fale como pirata.", system)                             # sem perfil: sem personalidade
         put("")                                                                   # volta ao padrão
         self.assertIn("EXECUTA tarefas", ask("Luna"))

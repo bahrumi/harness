@@ -39,6 +39,7 @@ TOR_CHECK_URL = "https://check.torproject.org/api/ip"
 # Ganchos (no estilo de agent.protected_paths): o server.py os troca por funções que leem a configuração na hora.
 # Sozinho (sem o servidor), o módulo fala direto com a internet.
 tor_enabled = lambda: False
+safe_search = lambda: True          # busca segura (SafeSearch) nas buscas; o servidor liga ao settings.json
 tor_socks = lambda: TOR_SOCKS
 
 
@@ -481,7 +482,8 @@ def parse_bing_images(html: str) -> list:
 
 def _web_images(query: str, n: int) -> list:
     """Qualquer site (Bing Imagens). As URLs são das páginas originais: podem falhar (hotlink) ou ter direitos autorais."""
-    _, body = _get("https://www.bing.com/images/search?" + urllib.parse.urlencode({"q": query, "form": "HDRSC2", "first": 1}))
+    _, body = _get("https://www.bing.com/images/search?" + urllib.parse.urlencode({"q": query, "form": "HDRSC2", "first": 1,
+                                                                                "adlt": "moderate" if safe_search() else "off"}))
     return parse_bing_images(body)[:n]
 
 
@@ -548,11 +550,14 @@ def parse_ddg_images(body: str) -> list:
 def _ddg_images(query: str, n: int) -> list:
     """DuckDuckGo Imagens: a página de busca dá o token vqd, e o i.js devolve os resultados em JSON. Pelo mesmo
     _request de sempre (Tor, trava de rede interna, User-Agent genérico, sem cookies); o Referer é o fixo do site."""
-    _, page = _get(DDG_URL + "?" + urllib.parse.urlencode({"q": query, "iax": "images", "ia": "images"}))
+    safe = safe_search()
+    _, page = _get(DDG_URL + "?" + urllib.parse.urlencode({"q": query, "iax": "images", "ia": "images",
+                                                            "kp": "-1" if safe else "-2"}))
     vqd = parse_ddg_vqd(page)
     if not vqd:
         raise WebError("o DuckDuckGo não devolveu o token da busca de imagens (pode ter bloqueado a consulta)")
-    params = {"l": "wt-wt", "o": "json", "q": query, "vqd": vqd, "f": ",,,,,", "p": "1"}
+    # p: busca segura do i.js ("1" ligada, "-1" desligada)
+    params = {"l": "wt-wt", "o": "json", "q": query, "vqd": vqd, "f": ",,,,,", "p": "1" if safe else "-1"}
     _, body = _get(DDG_URL + "i.js?" + urllib.parse.urlencode(params, safe=","), "application/json,*/*;q=0.5",
                    referer=DDG_URL)
     return parse_ddg_images(body)[:n]
@@ -646,7 +651,7 @@ def search(query: str, n: int = 5) -> str:
         results = [{"title": r.get("title", ""), "url": r.get("url", ""), "snippet": r.get("content", "")}
                    for r in json.loads(body).get("results", [])]
     else:
-        _, body = _get("https://html.duckduckgo.com/html/", data={"q": query})  # POST: o GET cai no anti-bot
+        _, body = _get("https://html.duckduckgo.com/html/", data={"q": query, "kp": "-1" if safe_search() else "-2"})  # POST: o GET cai no anti-bot
         results = parse_ddg(body)
     if not results:
         raise WebError("nenhum resultado (o DuckDuckGo pode ter bloqueado a consulta"

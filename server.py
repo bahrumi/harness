@@ -22,6 +22,7 @@ import collections
 import hashlib
 import json
 import os
+import re
 import select
 import socket
 import threading
@@ -67,6 +68,7 @@ agent_module.protected_paths = lambda: [PROFILES.root, SESSIONS.root, SYSTEM_PRO
 # o web.py (único ponto de saída) e o run_command seguem o modo Tor escolhido no servidor
 web.tor_enabled = lambda: SETTINGS.tor
 web.tor_socks = lambda: SETTINGS.socks
+web.safe_search = lambda: SETTINGS.safe_search
 agent_module.torsocks_proxy = lambda: SETTINGS.socks if SETTINGS.tor and SETTINGS.tor_commands else None
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 APPROVAL_TIMEOUT = 300
@@ -154,9 +156,18 @@ def ollama_open(req, timeout):
     return _ollama_opener.open(req, timeout=timeout)
 
 
+# Erros que o parser de tool calls do Ollama devolve no meio do stream (um chunk {"error": ...}, depois do 200) quando
+# o modelo escreve uma chamada que ele não consegue ler. Conferidos no código do Ollama (model/parsers): o qwen3coder
+# (também usado pelo qwen3.5) devolve o erro do xml.Unmarshal do Go ("XML syntax error on line N: …", "expected element
+# type <function> but have <…>"); o qwen3 devolve "failed to parse JSON: …" ou "empty function name". Só esses viram
+# ToolFormatError (o agent tenta de novo); qualquer outro erro, inclusive de rede, continua sendo erro.
+TOOL_FORMAT_ERROR_RE = re.compile(r"XML syntax error|expected element type|failed to parse JSON|empty function name")
+
+
 def ollama_stream(model, think=None, sampling=None, link=None):
     """`sampling`: opções de amostragem do settings.json (vazio = vale o Modelfile). `link`: OllamaLink do pedido,
-    para o vigia de desconexão cortar a leitura; depois do corte, o stream levanta Disconnected."""
+    para o vigia de desconexão cortar a leitura; depois do corte, o stream levanta Disconnected. Um erro do parser de
+    tool calls do Ollama no meio do stream vira agent.ToolFormatError."""
     def stream(messages, tools):
         if link is not None and link.cancelled:
             raise Disconnected()
@@ -172,11 +183,13 @@ def ollama_stream(model, think=None, sampling=None, link=None):
                     if line.strip():
                         chunk = json.loads(line)
                         if chunk.get("error"):
+                            if TOOL_FORMAT_ERROR_RE.search(str(chunk["error"])):
+                                raise agent_module.ToolFormatError(str(chunk["error"]))
                             raise RuntimeError(chunk["error"])
                         yield chunk
             if link is not None and link.cancelled:            # o corte pode parecer um fim normal do stream
                 raise Disconnected()
-        except Disconnected:
+        except (Disconnected, agent_module.ToolFormatError):
             raise
         except Exception as e:
             if link is not None and link.cancelled:            # qualquer erro depois do corte é a desconexão

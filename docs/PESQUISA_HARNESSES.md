@@ -22,6 +22,8 @@ O nosso harness já tem várias defesas que os grandes projetos não têm: a aut
 
 As melhorias de maior retorno e menor custo, detalhadas na seção 4, estão em `agent.py` e `context.py`: P1 (estado no fim e cache preservado), P2 (anúncio sem ação), P3 (resposta final no limite), P4 (repetição) e P5 (formato e erro de parse). Nenhuma exige dependência, telemetria ou rede.
 
+> **Aplicado na E10 (14/10/2026):** P1, P2 (com a ampliação do `GIVE_BACK_NUDGE`), P3, P4, P5 (itens 1 e 2; o item 3, chamada dentro do `<think>`, não) e P6. Detalhes e desvios em `PLANO.md`, "E10. Robustez do loop". P7–P13 continuam pendentes.
+
 ---
 
 ## 1. Os projetos, em poucas linhas
@@ -165,7 +167,8 @@ As melhorias de maior retorno e menor custo, detalhadas na seção 4, estão em 
 
 Ordem: alto impacto e baixo custo primeiro. Nenhuma exige dependência nova, rede, serviço externo ou telemetria. Todas trabalham na cópia enviada ao modelo ou no loop local, como o resto do `context.py`.
 
-### P1. Estado do pedido no fim do contexto e prefixo do prompt estável (cache)
+### ✅ P1. Estado do pedido no fim do contexto e prefixo do prompt estável (cache)
+**Aplicado na E10.**
 - **Problema:** a cada passo, `run_turn` recria `msgs[0] = base_system + state_block(...)` (agent.py ~1033). O system muda, então o Ollama perde o cache de prefixo e reprocessa ~4–6 mil tokens a cada passo. Numa GPU de 8 GB isso custa segundos por passo. Além disso, o lembrete fica no ponto mais distante da geração. O `now_line()` com hora e minuto no system também muda o prefixo de um pedido para o outro.
 - **Como os outros fazem:** o Aider põe o `system_reminder` no fim da última mensagem do usuário (`reminder: user`). O Cline injeta avisos e o checklist no turno corrente. O opencode usa `<system-reminder>` no fluxo das mensagens.
 - **Como aplicar:**
@@ -176,7 +179,8 @@ Ordem: alto impacto e baixo custo primeiro. Nenhuma exige dependência nova, red
 - **Custo:** baixo (cerca de 30 linhas, mais os testes de `state_block`/`strip_echo`).
 - **Riscos:** o modelo pode ecoar a nota, mas o filtro de eco já existe. O ganho de velocidade precisa ser medido (tempo de `prompt_eval` no último chunk do Ollama). Privacidade: nenhum.
 
-### P2. Detectar "anúncio sem ação" e "pedido de permissão para continuar"
+### ✅ P2. Detectar "anúncio sem ação" e "pedido de permissão para continuar"
+**Aplicado na E10.**
 - **Problema:** sintomas (a) e (f).
 - **Como os outros fazem:** Cline `noToolsUsed` ("If you have completed the task… Otherwise… proceed with the next step… This is an automated message"); ollama-agent-harness `detectPartialResult`, com lista curada que exclui despedidas.
 - **Como aplicar:** em `agent.py`, perto de `gives_work_back`, criar `announces_action(text)` e `asks_to_continue(text)`:
@@ -188,14 +192,16 @@ Ordem: alto impacto e baixo custo primeiro. Nenhuma exige dependência nova, red
 - **Custo:** baixo (regex + contador + testes unitários com frases reais em português).
 - **Riscos:** falso positivo gera um passo extra (o limite segura). Falso negativo é o comportamento de hoje. Testar com respostas reais do Qwen antes de afinar.
 
-### P3. Resposta final garantida (limite de passos e loop)
+### ✅ P3. Resposta final garantida (limite de passos e loop)
+**Aplicado na E10.**
 - **Problema:** com 25 passos, o pedido termina com erro e sem resposta (sintoma f).
 - **Como os outros fazem:** smolagents `provide_final_answer` (uma chamada sem tools e com a memória); opencode `MAX_STEPS_PROMPT` ("Tools are disabled… Summary of what has been accomplished… remaining tasks… next").
 - **Como aplicar:** em `run_turn`, ao esgotar `max_steps`, ou no corte forte de P4, fazer uma última chamada a `stream(send, [])` (sem tools) depois de uma `system_note` ("Limite de passos: escreva agora, em texto, o que foi feito, o que falta e o próximo passo sugerido; não chame ferramentas"). Emitir como mensagem normal e só depois o aviso.
 - **Custo:** baixo.
 - **Riscos:** uma chamada a mais. Sem tools, o template do Qwen pode mudar o cabeçalho. Teste e2e com o Ollama falso.
 
-### P4. Detector de repetição e de sequência de erros
+### ✅ P4. Detector de repetição e de sequência de erros
+**Aplicado na E10.**
 - **Problema:** o modelo repete a mesma busca, leitura ou comando com resultado igual. O `state_block` só avisa no caso de falhas.
 - **Como os outros fazem:** Cline (soft 3 com aviso, hard 5 com parada), OpenHands (mesma ação e mesmo erro 3× → empurrão; mesma ação e mesma observação 4× → parada), Goose `RepetitionInspector`, ollama-agent-harness (resultado idêntico 2×).
 - **Como aplicar:** em `run_turn`, manter `sig = (name, json.dumps(args, sort_keys=True))` por pedido.
@@ -206,7 +212,8 @@ Ordem: alto impacto e baixo custo primeiro. Nenhuma exige dependência nova, red
 - **Custo:** baixo a médio.
 - **Riscos:** falsos positivos em comandos legitimamente repetidos (por exemplo `make` depois de `edit_file`), cobertos pela regra de zerar.
 
-### P5. Tool call malformada ou fora do formato
+### ✅ P5. Tool call malformada ou fora do formato
+**Aplicado na E10** (itens 1 e 2; o item 3 ficou de fora). Na segunda falha de formato vale a resposta final do P3.
 - **Problema:** sintomas (a) e (f).
 - **Como os outros fazem:** Qwen-Agent (`json5` + `extract_fn` e nunca executa de dentro do `<think>`); OpenHands (`_fix_stopword`, `_normalize_parameter_tags`, aliases); smolagents (o erro de parse volta ao modelo com instruções); Cline (`missingToolParameterError` com exemplo).
 - **Como aplicar:**
@@ -216,7 +223,8 @@ Ordem: alto impacto e baixo custo primeiro. Nenhuma exige dependência nova, red
 - **Custo:** baixo a médio.
 - **Riscos:** segurança. Manter **sempre** o `TEXT_CALL_TOOLS` (nunca `run_command`, `write_file` ou `edit_file` a partir de texto) e só aceitar nomes em `offered`. Primeiro confirmar a mensagem de erro real do Ollama (o parser devolve o erro em `model/parsers/qwen3coder.go:85-88`), para casar com ela.
 
-### P6. Devolver o raciocínio dos passos do pedido atual
+### ✅ P6. Devolver o raciocínio dos passos do pedido atual
+**Aplicado na E10.**
 - **Problema:** o modelo perde o próprio plano entre passos, o que contribui para (a), (c), (d) e (f).
 - **Como os outros fazem:** o renderer `qwen35.go` do Ollama renderiza `<think>` para mensagens do assistente depois da última pergunta. O Qwen-Agent devolve o `reasoning_content`. O 14-TR/harness devolve o `thinking`.
 - **Como aplicar:**

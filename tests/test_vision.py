@@ -468,7 +468,8 @@ class ContextTests(unittest.TestCase):
         history = [{"role": "tool", "content": " ".join(dogs)}]
         steps = []
         for u in dogs:
-            steps += [lambda m: call("search_images", query="cat"), lambda m: call("view_image", url="https://img.org/cao.png"),
+            # buscas e imagens diferentes a cada rodada: chamadas idênticas repetidas seriam cortadas pelo detector (E10, P4)
+            steps += [lambda m, u=u: call("search_images", query="cat " + u), lambda m, u=u: call("view_image", url=u),
                       lambda m, u=u: text(f"Aqui está o gato que você pediu: ![gato]({u})")]
         with search_found(found):
             msgs, sent, _ = run("mostra um gato bonito", steps[:2] + steps[2:], imgs, history=history,

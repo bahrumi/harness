@@ -186,7 +186,7 @@ class DuckDuckGoImagesTests(unittest.TestCase):
         with mock.patch.object(web, "_request", side_effect=fake):
             r = web._ddg_images("gato laranja", 2)
         self.assertEqual(len(r), 2)
-        self.assertEqual(seen[0], ("https://duckduckgo.com/?q=gato+laranja&iax=images&ia=images", None))
+        self.assertEqual(seen[0], ("https://duckduckgo.com/?q=gato+laranja&iax=images&ia=images&kp=-1", None))   # busca segura
         self.assertEqual(seen[1], ("https://duckduckgo.com/i.js?l=wt-wt&o=json&q=gato+laranja&vqd=4-123&f=,,,,,&p=1",
                                    "https://duckduckgo.com/"))
         out = None
@@ -630,7 +630,7 @@ class EmptyAnswerTests(unittest.TestCase):
         notes = [m for m in msgs if m.get("tool_name") == "system_note"]
         self.assertEqual(len(notes), 1)
         self.assertEqual(notes[0]["content"], agent.EMPTY_ANSWER_NUDGE)
-        self.assertEqual(sent[-1][-1]["content"], agent.EMPTY_ANSWER_NUDGE)    # o modelo viu o lembrete
+        self.assertTrue(sent[-1][-1]["content"].startswith(agent.EMPTY_ANSWER_NUDGE))   # o modelo viu o lembrete (+ estado)
         self.assertEqual(msgs[-1]["content"], "A pasta está vazia.")
 
     def test_empty_twice_stops_without_looping(self):

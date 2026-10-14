@@ -51,10 +51,10 @@ class AgentsMdE2E(E2ETestCase):
         tool = self.page.locator("details.tool", has_text="project_notes")
         self.assertEqual(tool.count(), 1)
         self.assertTrue(tool.is_visible())
-        # já no passo seguinte do mesmo turno, e na mensagem seguinte, o prompt de sistema traz o conteúdo
+        # o prompt de sistema não muda dentro do pedido (E10, P1); a mensagem seguinte já traz o conteúdo
         system = lambda i: self.ollama.requests[i]["messages"][0]["content"]
         self.assertNotIn("AGENTS.md do projeto", system(0))
-        self.assertIn("- python3 -m unittest", system(1))
+        self.assertEqual(system(0), system(1))
         self.send("e agora?")
         sys2 = system(2)
         self.assertIn("## AGENTS.md do projeto", sys2)
