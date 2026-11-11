@@ -181,11 +181,24 @@ def run_command(command, cwd, timeout, stop_event, on_output=None):
     """Roda um comando e devolve (saída, código, motivo) com motivo em {None,'timeout','stopped'}."""
     proc = _popen(command, cwd, subprocess.PIPE)
     chunks = []
+    finished = threading.Event()  # depois do retorno, o leitor só esvazia o pipe (não guarda mais nada)
 
     def reader():
-        for raw in iter(lambda: proc.stdout.read1(4096) if hasattr(proc.stdout, "read1")
-                        else proc.stdout.read(4096), b""):
-            chunks.append(raw.decode("utf-8", "replace"))
+        read = proc.stdout.read1 if hasattr(proc.stdout, "read1") else proc.stdout.read
+        try:
+            while True:
+                raw = read(4096)
+                if not raw:
+                    break
+                if not finished.is_set():
+                    chunks.append(raw.decode("utf-8", "replace"))
+        except (ValueError, OSError):
+            pass  # pipe fechado
+        finally:
+            try:
+                proc.stdout.close()
+            except (ValueError, OSError):
+                pass
 
     t = threading.Thread(target=reader, daemon=True)
     t.start()
@@ -212,13 +225,17 @@ def run_command(command, cwd, timeout, stop_event, on_output=None):
     except subprocess.TimeoutExpired:
         pass
     t.join(2)
-    try:
-        proc.stdout.close()
-    except OSError:
-        pass
+    lingering = t.is_alive()
+    finished.set()
+    out = "".join(chunks)
+    if lingering and not reason:
+        # O comando terminou, mas deixou um processo filho (ex.: `servidor &`) com a saída aberta.
+        # O leitor continua esvaziando o pipe em segundo plano, para esse processo não travar nem morrer.
+        out += ("\n[aviso: o comando terminou mas deixou processo(s) rodando em segundo plano. "
+                "Para servidores e watchers use bash com background=true, assim dá para ver o log com process_output]")
     if on_output and len(chunks) > sent:
         on_output("".join(chunks[sent:]))
-    return "".join(chunks), proc.returncode, reason
+    return out, proc.returncode, reason
 
 
 class ProcessRegistry:

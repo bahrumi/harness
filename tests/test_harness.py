@@ -67,6 +67,19 @@ class ToolTests(unittest.TestCase):
         r = T.t_bash(self.ctx, {"command": "sleep 5", "timeout": 1})
         self.assertIn("interrompido", r.text)
 
+    def test_command_leaving_child_running(self):
+        import io
+        import contextlib
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            t0 = time.time()
+            r = T.t_bash(self.ctx, {"command": "(sleep 4; echo tarde) & echo pronto"})
+            self.assertLess(time.time() - t0, 3.5)
+            self.assertIn("pronto", r.text)
+            self.assertIn("segundo plano", r.text)
+            time.sleep(3)  # o filho escreve depois que o comando voltou: não pode dar erro
+        self.assertNotIn("closed file", err.getvalue())
+
     def test_background_process(self):
         r = T.t_bash(self.ctx, {"command": "echo started; sleep 30", "background": True})
         key = r.text.split("id=")[1].split()[0]
