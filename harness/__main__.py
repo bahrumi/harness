@@ -1,0 +1,56 @@
+"""python -m harness [--host H] [--port P] [--no-browser]"""
+import argparse
+import atexit
+import os
+import sys
+import threading
+import webbrowser
+
+from . import __version__
+from .ollama import Ollama, OllamaError
+from .server import make_server
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Harness: agente de código local com Ollama")
+    ap.add_argument("--host", default=os.environ.get("HARNESS_HOST", "127.0.0.1"))
+    ap.add_argument("--port", type=int, default=int(os.environ.get("HARNESS_PORT", "8765")))
+    ap.add_argument("--no-browser", action="store_true", help="não abrir o navegador")
+    args = ap.parse_args()
+
+    if args.host not in ("127.0.0.1", "localhost", "::1"):
+        print("\n  ATENÇÃO: a interface vai ficar acessível na rede, SEM senha, e o agente roda comandos\n"
+              "  nesta máquina. Só faça isso numa rede em que você confia.\n")
+        os.environ.setdefault("HARNESS_ALLOW_REMOTE", "1")
+
+    try:
+        server, app = make_server(args.host, args.port)
+    except OSError as e:
+        print(f"Não consegui abrir a porta {args.port}: {e}\nTente: --port {args.port + 1}")
+        sys.exit(1)
+    atexit.register(app.processes.kill_all)
+
+    url = f"http://{'127.0.0.1' if args.host in ('0.0.0.0', '::') else args.host}:{args.port}"
+    print(f"Harness {__version__}")
+    try:
+        v = Ollama(app.settings["ollama_url"]).version()
+        print(f"  Ollama {v} em {app.settings['ollama_url']}")
+        app.pick_default_model()
+        print(f"  Modelo: {app.settings['model'] or '(nenhum instalado — rode: ollama pull <modelo>)'}")
+    except OllamaError as e:
+        print(f"  AVISO: {e}\n  Inicie o Ollama (ollama serve) ou ajuste a URL em Configurações.")
+    print(f"  Interface: {url}\n  Ctrl+C para sair.")
+
+    if not args.no_browser:
+        threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nencerrando…")
+    finally:
+        app.processes.kill_all()
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

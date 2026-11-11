@@ -1,0 +1,740 @@
+"use strict";
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = MD.esc;
+
+const state = {
+  info: null,          // /api/state
+  sessions: [],
+  current: null,       // sessão aberta (dict com messages)
+  es: null,            // EventSource
+  running: false,
+  attachments: [],     // data URLs
+  cards: new Map(),    // call_id -> elemento do cartão
+  live: null,          // elemento da resposta em streaming
+  liveText: { content: "", thinking: "" },
+};
+
+const MODE_NAMES = { readonly: "Leitura", ask: "Perguntar", edits: "Auto-editar", auto: "Automático" };
+const TOOL_ICONS = { bash: "⌘", read_file: "📄", write_file: "✎", edit_file: "✎", list_dir: "🗂", glob: "🔎", grep: "🔎",
+  view_image: "🖼", screenshot: "📸", browser_screenshot: "🌐", web_fetch: "🌐", web_search: "🔍", todo_write: "☑",
+  process_output: "⌘", process_kill: "■", process_list: "⌘" };
+
+// ------------------------------------------------------------ API
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    method: opts.method || (opts.body ? "POST" : "GET"),
+    headers: opts.body ? { "Content-Type": "application/json" } : {},
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+function toast(text, ms = 3200) {
+  const t = $("#toast");
+  t.textContent = text;
+  t.classList.remove("hidden");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => t.classList.add("hidden"), ms);
+}
+
+// ------------------------------------------------------------ estado geral
+async function loadState() {
+  state.info = await api("/api/state");
+  const st = $("#ollama-status");
+  if (state.info.ollama_error) {
+    st.className = "ollama-status bad";
+    st.textContent = "Ollama offline";
+    st.title = state.info.ollama_error;
+  } else {
+    st.className = "ollama-status ok";
+    st.textContent = `Ollama ${state.info.ollama} · ${state.info.models.length} modelo(s)`;
+    st.title = state.info.settings.ollama_url;
+  }
+  fillModelSelect($("#model-select"));
+  setModeButtons(state.info.settings.mode);
+}
+
+function modelLabel(m) {
+  const caps = m.capabilities || [];
+  const tags = [];
+  if (caps.includes("vision")) tags.push("👁");
+  if (caps.includes("thinking")) tags.push("💭");
+  if (m.capabilities && !caps.includes("tools")) tags.push("(sem tools)");
+  return `${m.name}${m.parameter_size ? " · " + m.parameter_size : ""} ${tags.join(" ")}`;
+}
+
+function fillModelSelect(sel, value) {
+  const cur = value ?? state.info.settings.model;
+  const models = state.info.models || [];
+  sel.innerHTML = "";
+  if (!models.length) sel.add(new Option(cur || "nenhum modelo", cur || ""));
+  for (const m of models) sel.add(new Option(modelLabel(m), m.name));
+  if (cur && !models.some((m) => m.name === cur)) sel.add(new Option(`${cur} (não instalado)`, cur));
+  sel.value = cur || "";
+}
+
+function setModeButtons(mode) {
+  $$("#mode-switch button").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode));
+}
+
+async function saveSettings(changes) {
+  const r = await api("/api/settings", { body: changes });
+  state.info.settings = r.settings;
+  return r.settings;
+}
+
+// ------------------------------------------------------------ sessões
+async function loadSessions() {
+  state.sessions = (await api("/api/sessions")).sessions;
+  renderSessionList();
+}
+
+function renderSessionList() {
+  const list = $("#session-list");
+  list.innerHTML = "";
+  for (const s of state.sessions) {
+    const el = document.createElement("div");
+    el.className = "sess" + (state.current && s.id === state.current.id ? " active" : "");
+    const folder = (s.workdir || "").split(/[\\/]/).filter(Boolean).pop() || s.workdir;
+    el.innerHTML = `${s.running ? '<span class="dot"></span>' : ""}<div class="meta"><div class="t">${esc(s.title || "Nova conversa")}</div>
+      <div class="d">${esc(folder || "")}</div></div><button class="del" title="Apagar">✕</button>`;
+    el.onclick = () => openSession(s.id);
+    $(".del", el).onclick = async (e) => {
+      e.stopPropagation();
+      if (!confirm(`Apagar a conversa "${s.title}"?`)) return;
+      await api(`/api/sessions/${s.id}`, { method: "DELETE" });
+      if (state.current && state.current.id === s.id) { state.current = null; closeStream(); }
+      await loadSessions();
+      if (!state.current) state.sessions.length ? openSession(state.sessions[0].id) : newSession();
+    };
+    list.appendChild(el);
+  }
+}
+
+async function newSession(workdir) {
+  const s = await api("/api/sessions", { body: workdir ? { workdir } : {} });
+  await loadSessions();
+  await openSession(s.id);
+  $("#input").focus();
+}
+
+function closeStream() {
+  if (state.es) { state.es.close(); state.es = null; }
+}
+
+async function openSession(id) {
+  closeStream();
+  localStorage.setItem("harness.session", id);
+  $("#sidebar").classList.remove("show");
+  state.es = new EventSource(`/api/sessions/${id}/events`);
+  state.es.onmessage = (e) => handleEvent(JSON.parse(e.data));
+  state.es.onerror = () => { $("#status-text").textContent = "reconectando…"; };
+}
+
+// ------------------------------------------------------------ renderização
+function renderSnapshot(snap) {
+  const s = snap.session;
+  state.current = s;
+  state.cards.clear();
+  state.live = null;
+  $("#messages").innerHTML = "";
+  $("#session-title").textContent = s.title || "Nova conversa";
+  $("#workdir-chip span").textContent = s.workdir || "";
+  $("#workdir-chip").title = `Pasta de trabalho: ${s.workdir}\nClique para trocar`;
+  s.messages.forEach((m, i) => renderMessage(m, i));
+  renderTodos(s.todos || []);
+  renderUsage(s.usage);
+  const live = snap.live;
+  if (live.partial) {
+    startLive();
+    state.liveText = { content: live.partial.content || "", thinking: live.partial.thinking || "" };
+    updateLive();
+  }
+  for (const [cid, out] of Object.entries(live.outputs || {})) appendToolOutput(cid, out);
+  for (const ap of Object.values(live.approvals || {})) renderApproval(ap);
+  setRunning(live.running, live.status);
+  renderSessionList();
+  updateEmpty();
+  scrollBottom(true);
+}
+
+function updateEmpty() {
+  $("#empty").classList.toggle("hidden", !!(state.current && state.current.messages.length) || !!state.live);
+}
+
+function imgUrl(path) {
+  return `/api/sessions/${state.current.id}/files/${path.split(/[\\/]/).map(encodeURIComponent).join("/")}`;
+}
+
+function imagesHtml(paths, cls = "msg-images") {
+  if (!paths || !paths.length) return "";
+  return `<div class="${cls}">` + paths.map((p) => `<img src="${imgUrl(p)}" alt="" loading="lazy">`).join("") + "</div>";
+}
+
+function renderMessage(m, index) {
+  const box = $("#messages");
+  if (m.role === "user") {
+    const el = document.createElement("div");
+    el.className = "msg user";
+    el.innerHTML = imagesHtml(m._images) + (m.content ? `<div class="bubble">${esc(m.content)}</div>` : "") +
+      `<div class="msg-actions"><button data-act="edit" title="Editar e reenviar a partir daqui">editar</button></div>`;
+    $("[data-act=edit]", el).onclick = () => editFrom(index ?? state.current.messages.indexOf(m), m);
+    box.appendChild(el);
+  } else if (m.role === "assistant") {
+    const el = document.createElement("div");
+    el.className = "msg assistant";
+    if (m._thinking) el.appendChild(thinkingEl(m._thinking, false));
+    if (m.content && m.content.trim()) {
+      const md = document.createElement("div");
+      md.className = "md";
+      md.innerHTML = MD.render(m.content);
+      el.appendChild(md);
+    }
+    for (const c of m.tool_calls || []) el.appendChild(toolCard(c));
+    if (el.childNodes.length) box.appendChild(el);
+  } else if (m.role === "tool") {
+    fillToolResult(m);
+  }
+}
+
+function thinkingEl(text, open) {
+  const d = document.createElement("details");
+  d.className = "thinking";
+  d.open = open;
+  d.innerHTML = `<summary>${open ? "Pensando…" : "Pensamento"}</summary><div class="think-body"></div>`;
+  $(".think-body", d).textContent = text;
+  return d;
+}
+
+function summarize(name, a) {
+  a = a || {};
+  switch (name) {
+    case "bash": return (a.background ? "[bg] " : "") + (a.command || "");
+    case "read_file": case "write_file": case "edit_file": return a.path || "";
+    case "list_dir": return a.path || ".";
+    case "glob": return a.pattern || "";
+    case "grep": return `/${a.pattern || ""}/ ${a.path || ""}`;
+    case "view_image": return a.path || a.url || "";
+    case "browser_screenshot": case "web_fetch": return a.url || "";
+    case "web_search": return a.query || "";
+    case "todo_write": return `${(a.todos || []).length} tarefa(s)`;
+    case "process_output": case "process_kill": return a.id || "";
+    default: return JSON.stringify(a);
+  }
+}
+
+function argsHtml(name, a) {
+  a = a || {};
+  if (name === "bash") return `<pre class="args">$ ${esc(a.command || "")}</pre>`;
+  if (name === "write_file") return "";
+  if (name === "edit_file") return "";
+  if (name === "todo_write") return "";
+  const keys = Object.keys(a);
+  if (!keys.length) return "";
+  return `<pre class="args">${esc(JSON.stringify(a, null, 2))}</pre>`;
+}
+
+function diffHtml(diff) {
+  if (!diff) return "";
+  const lines = diff.split("\n").map((l) => {
+    let c = "";
+    if (l.startsWith("+++") || l.startsWith("---")) c = "hunk";
+    else if (l.startsWith("+")) c = "add";
+    else if (l.startsWith("-")) c = "del";
+    else if (l.startsWith("@@")) c = "hunk";
+    return `<span class="${c}">${esc(l) || " "}</span>`;
+  });
+  return `<pre class="diff">${lines.join("")}</pre>`;
+}
+
+function toolCard(call) {
+  const name = call.function.name;
+  const args = call.function.arguments;
+  const el = document.createElement("div");
+  el.className = "tool running";
+  el.dataset.callId = call.id;
+  el.innerHTML = `<div class="tool-head"><span>${TOOL_ICONS[name] || "•"}</span><span class="tool-name">${esc(name)}</span>
+    <span class="tool-sum">${esc(summarize(name, args))}</span><span class="tool-state">na fila</span></div>
+    <div class="tool-body">${argsHtml(name, args)}<pre class="out hidden"></pre></div>`;
+  $(".tool-head", el).onclick = () => el.classList.toggle("open");
+  if (name === "bash") el.classList.add("open");
+  state.cards.set(call.id, el);
+  return el;
+}
+
+function setCardState(el, cls, label) {
+  el.classList.remove("running", "ok", "err", "waiting");
+  el.classList.add(cls);
+  $(".tool-state", el).textContent = label;
+}
+
+function appendToolOutput(callId, text) {
+  const el = state.cards.get(callId);
+  if (!el) return;
+  const out = $("pre.out", el);
+  out.classList.remove("hidden");
+  out.textContent = (out.textContent + text).slice(-40000);
+  out.scrollTop = out.scrollHeight;
+  setCardState(el, "running", "rodando…");
+}
+
+function fillToolResult(m) {
+  const el = state.cards.get(m.tool_call_id);
+  if (!el) return;
+  const out = $("pre.out", el);
+  const body = $(".tool-body", el);
+  $(".approval", el)?.remove();
+  setCardState(el, m._error ? "err" : "ok", m._error ? "erro" : "ok");
+  if (m.tool_name === "todo_write" && !m._error) { out.classList.add("hidden"); return; }
+  if (m._diff) {
+    out.insertAdjacentHTML("beforebegin", diffHtml(m._diff));
+    if (!m._error) out.classList.add("hidden");
+    $(".tool-sum", el).insertAdjacentText("beforeend", diffStat(m._diff));
+  }
+  if (!m._diff || m._error) {
+    out.classList.remove("hidden");
+    out.textContent = m.content;
+  }
+  if (m._images && m._images.length) {
+    body.insertAdjacentHTML("beforeend", imagesHtml(m._images, "tool-images"));
+    el.classList.add("open");
+  }
+  if (m._error) el.classList.add("open");
+  if (m.tool_name === "bash" && !m._error && m.content.length < 3000) el.classList.add("open");
+  else if (m.tool_name === "bash" && !m._error) el.classList.remove("open");
+}
+
+function diffStat(diff) {
+  let a = 0, d = 0;
+  for (const l of diff.split("\n")) {
+    if (l.startsWith("+") && !l.startsWith("+++")) a++;
+    else if (l.startsWith("-") && !l.startsWith("---")) d++;
+  }
+  return `  +${a} −${d}`;
+}
+
+function renderApproval(ap) {
+  const el = state.cards.get(ap.call_id);
+  if (!el) return;
+  setCardState(el, "waiting", "aguardando aprovação");
+  el.classList.add("open");
+  $(".approval", el)?.remove();
+  const kindQ = { exec: "Rodar este comando?", edit: "Alterar este arquivo?", net: "Acessar a internet?" }[ap.kind] || "Permitir?";
+  const box = document.createElement("div");
+  box.className = "approval";
+  box.innerHTML = `<div class="q">${kindQ}</div>
+    ${ap.dangerous ? '<div class="danger-note">⚠ Este comando parece perigoso (apaga dados, usa sudo, force push…). Confira com atenção.</div>' : ""}
+    ${diffHtml(ap.preview)}
+    ${ap.name === "write_file" && !ap.preview ? `<pre class="out">${esc((ap.args.content || "").slice(0, 20000))}</pre>` : ""}
+    <div class="btns">
+      <button class="primary" data-d="allow">Permitir <span class="kbd">Enter</span></button>
+      <button data-d="always">Sempre permitir ${esc(ap.name)} nesta conversa</button>
+      <input placeholder="ou diga ao agente o que fazer em vez disso…">
+      <button class="danger" data-d="deny">Negar</button>
+    </div>`;
+  el.appendChild(box);
+  const input = $("input", box);
+  const send = async (decision) => {
+    $$("button", box).forEach((b) => (b.disabled = true));
+    try {
+      await api(`/api/sessions/${state.current.id}/approve`, {
+        body: { approval_id: ap.approval_id, decision, feedback: input.value.trim() } });
+    } catch (e) { toast(e.message); }
+  };
+  $$("button[data-d]", box).forEach((b) => (b.onclick = () => send(b.dataset.d)));
+  input.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); send("deny"); } };
+  box.dataset.approvalId = ap.approval_id;
+  scrollBottom();
+  $("button.primary", box).focus();
+}
+
+function startLive() {
+  const el = document.createElement("div");
+  el.className = "msg assistant live";
+  $("#messages").appendChild(el);
+  state.live = el;
+  state.liveText = { content: "", thinking: "" };
+  updateEmpty();
+}
+
+let liveRaf = 0;
+function updateLive() {
+  if (liveRaf) return;
+  liveRaf = requestAnimationFrame(() => {
+    liveRaf = 0;
+    const el = state.live;
+    if (!el) return;
+    const { content, thinking } = state.liveText;
+    let th = $("details.thinking", el);
+    if (thinking && !th) { th = thinkingEl("", true); el.prepend(th); }
+    if (th) {
+      const body = $(".think-body", th);
+      body.textContent = thinking;
+      body.scrollTop = body.scrollHeight;
+      if (content) { th.open = false; $("summary", th).textContent = "Pensamento"; }
+    }
+    let md = $(".md", el);
+    if (content && !md) { md = document.createElement("div"); md.className = "md cursor"; el.appendChild(md); }
+    if (md) md.innerHTML = MD.render(content);
+    scrollBottom();
+  });
+}
+
+function renderTodos(todos) {
+  const box = $("#todos");
+  box.classList.toggle("hidden", !todos.length);
+  const marks = { pending: "○", in_progress: "◐", completed: "●" };
+  $("ul", box).innerHTML = todos.map((t) => `<li class="${t.status}"><span>${marks[t.status]}</span><span>${esc(t.content)}</span></li>`).join("");
+  const done = todos.filter((t) => t.status === "completed").length;
+  $(".todos-head", box).textContent = `Tarefas ${done}/${todos.length}`;
+}
+
+function renderUsage(u) {
+  const el = $("#usage");
+  if (!u || !u.num_ctx) { el.innerHTML = ""; return; }
+  const pct = Math.min(100, Math.round((u.context / u.num_ctx) * 100));
+  const color = pct > 85 ? "var(--err)" : pct > 65 ? "var(--warn)" : "var(--ok)";
+  el.innerHTML = `contexto ${(u.context / 1000).toFixed(1)}k/${Math.round(u.num_ctx / 1000)}k<span class="bar"><i style="width:${pct}%;background:${color}"></i></span>` +
+    (u.tok_per_s ? `${u.tok_per_s} tok/s` : "");
+  el.title = `prompt: ${u.prompt_tokens} tokens · resposta: ${u.output_tokens} tokens` + (u.ttft ? ` · 1º token em ${u.ttft}s` : "");
+}
+
+function setRunning(running, text) {
+  state.running = running;
+  $("#send").classList.toggle("hidden", running);
+  $("#stop").classList.toggle("hidden", !running);
+  const st = $("#status-text");
+  st.textContent = running ? (text || "trabalhando…") : "";
+  st.classList.toggle("busy", running);
+  const s = state.sessions.find((x) => state.current && x.id === state.current.id);
+  if (s && s.running !== running) { s.running = running; renderSessionList(); }
+}
+
+function notice(text, soft = false) {
+  const el = document.createElement("div");
+  el.className = "notice" + (soft ? " soft" : "");
+  el.textContent = text;
+  $("#messages").appendChild(el);
+  scrollBottom();
+}
+
+let stick = true;
+$("#messages-wrap").addEventListener("scroll", (e) => {
+  const w = e.target;
+  stick = w.scrollHeight - w.scrollTop - w.clientHeight < 120;
+});
+function scrollBottom(force) {
+  const w = $("#messages-wrap");
+  if (force || stick) w.scrollTop = w.scrollHeight;
+}
+
+// ------------------------------------------------------------ eventos do servidor
+function handleEvent(ev) {
+  switch (ev.type) {
+    case "snapshot": renderSnapshot(ev); break;
+    case "status": setRunning(ev.running, ev.text); break;
+    case "assistant_start": startLive(); break;
+    case "delta":
+      if (!state.live) startLive();
+      state.liveText[ev.field] += ev.text;
+      updateLive();
+      break;
+    case "message": {
+      const m = ev.message;
+      if (m.role === "assistant") { state.live?.remove(); state.live = null; }
+      if (m._discard) break;
+      state.current.messages.push(m);
+      renderMessage(m, state.current.messages.length - 1);
+      updateEmpty();
+      scrollBottom();
+      break;
+    }
+    case "tool_start": {
+      const el = state.cards.get(ev.call_id);
+      if (el) setCardState(el, "running", "rodando…");
+      break;
+    }
+    case "tool_output": appendToolOutput(ev.call_id, ev.text); scrollBottom(); break;
+    case "approval": renderApproval(ev); notifyApproval(ev); break;
+    case "approval_resolved": {
+      const box = $(`.approval[data-approval-id="${ev.approval_id}"]`);
+      if (box) {
+        const card = box.closest(".tool");
+        box.remove();
+        if (card) setCardState(card, ev.decision === "deny" ? "err" : "running", ev.decision === "deny" ? "negado" : "rodando…");
+      }
+      break;
+    }
+    case "todos": state.current.todos = ev.todos; renderTodos(ev.todos); break;
+    case "usage": renderUsage(ev.usage); break;
+    case "title":
+      $("#session-title").textContent = ev.title;
+      loadSessions();
+      break;
+    case "session":
+      Object.assign(state.current, ev.session);
+      $("#session-title").textContent = state.current.title;
+      $("#workdir-chip span").textContent = state.current.workdir;
+      loadSessions();
+      break;
+    case "error": notice(ev.text, ev.text === "interrompido."); break;
+    case "done":
+      state.live?.remove(); state.live = null;
+      setRunning(false);
+      $$(".tool.running").forEach((el) => setCardState(el, "err", "interrompido"));
+      $$(".tool.waiting").forEach((el) => setCardState(el, "err", "cancelado"));
+      $$(".approval").forEach((el) => el.remove());
+      if (document.hidden) notify("Harness", "O agente terminou.");
+      break;
+  }
+}
+
+function notify(title, body) {
+  if (!("Notification" in window)) return;
+  if (Notification.permission === "granted") new Notification(title, { body });
+}
+function notifyApproval(ev) {
+  if (document.hidden) notify("Harness precisa de aprovação", `${ev.name}: ${summarize(ev.name, ev.args).slice(0, 120)}`);
+}
+
+// ------------------------------------------------------------ envio
+async function send(textOverride) {
+  if (!state.current) return;
+  const input = $("#input");
+  const text = textOverride ?? input.value.trim();
+  if (!text && !state.attachments.length) return;
+  if (state.running) { toast("O agente ainda está trabalhando. Pare-o ou espere."); return; }
+  if ("Notification" in window && Notification.permission === "default") Notification.requestPermission();
+  const images = state.attachments.slice();
+  input.value = "";
+  autoGrow();
+  state.attachments = [];
+  renderAttachments();
+  setRunning(true, "enviando…");
+  try {
+    await api(`/api/sessions/${state.current.id}/message`, { body: { text, images } });
+  } catch (e) {
+    setRunning(false);
+    input.value = text;
+    state.attachments = images;
+    renderAttachments();
+    toast(e.message, 6000);
+  }
+}
+
+async function editFrom(index, m) {
+  if (state.running) { toast("Pare o agente antes de editar."); return; }
+  const text = prompt("Editar mensagem (as respostas seguintes serão apagadas):", m.content);
+  if (text === null) return;
+  await api(`/api/sessions/${state.current.id}/truncate`, { body: { index } });
+  await openSession(state.current.id);
+  setTimeout(() => send(text), 300);
+}
+
+function autoGrow() {
+  const t = $("#input");
+  t.style.height = "auto";
+  t.style.height = Math.min(t.scrollHeight, 260) + "px";
+}
+
+function addFiles(files) {
+  for (const f of files) {
+    if (!f.type.startsWith("image/")) continue;
+    const r = new FileReader();
+    r.onload = () => { state.attachments.push(r.result); renderAttachments(); };
+    r.readAsDataURL(f);
+  }
+}
+
+function renderAttachments() {
+  const box = $("#attachments");
+  box.innerHTML = "";
+  state.attachments.forEach((src, i) => {
+    const d = document.createElement("div");
+    d.className = "att";
+    d.innerHTML = `<img src="${src}" alt=""><button title="Remover">✕</button>`;
+    $("button", d).onclick = () => { state.attachments.splice(i, 1); renderAttachments(); };
+    box.appendChild(d);
+  });
+}
+
+// ------------------------------------------------------------ seletor de pasta
+let folderCb = null;
+async function pickFolder(start, cb) {
+  folderCb = cb;
+  $("#modal-folder").classList.remove("hidden");
+  await browse(start || state.info.home);
+}
+async function browse(path) {
+  try {
+    const r = await api(`/api/fs?path=${encodeURIComponent(path)}`);
+    $("#folder-path").value = r.path;
+    const list = $("#folder-list");
+    list.innerHTML = "";
+    if (r.parent) {
+      const up = document.createElement("div");
+      up.textContent = "⬆ ..";
+      up.onclick = () => browse(r.parent);
+      list.appendChild(up);
+    }
+    for (const d of r.dirs) {
+      const el = document.createElement("div");
+      el.textContent = "📁 " + d;
+      el.onclick = () => browse(r.path.replace(/[\\/]+$/, "") + (r.path.includes("\\") ? "\\" : "/") + d);
+      list.appendChild(el);
+    }
+    $("#folder-roots").innerHTML = "";
+    for (const root of r.roots || []) {
+      const b = document.createElement("button");
+      b.className = "ghost"; b.textContent = root; b.onclick = () => browse(root);
+      $("#folder-roots").appendChild(b);
+    }
+  } catch (e) { toast(e.message); }
+}
+$("#folder-go").onclick = () => browse($("#folder-path").value);
+$("#folder-path").onkeydown = (e) => { if (e.key === "Enter") browse(e.target.value); };
+$("#folder-mkdir").onclick = async () => {
+  const name = $("#folder-new").value.trim();
+  if (!name) return;
+  const base = $("#folder-path").value.replace(/[\\/]+$/, "");
+  try {
+    const r = await api("/api/fs/mkdir", { body: { path: base + "/" + name } });
+    $("#folder-new").value = "";
+    browse(r.path);
+  } catch (e) { toast(e.message); }
+};
+$("#folder-choose").onclick = () => {
+  $("#modal-folder").classList.add("hidden");
+  folderCb && folderCb($("#folder-path").value);
+};
+
+// ------------------------------------------------------------ configurações
+function openSettings() {
+  const f = $("#settings-form");
+  const s = state.info.settings;
+  fillModelSelect(f.model, s.model);
+  for (const el of f.elements) {
+    if (!el.name || el.name === "model") continue;
+    if (el.type === "checkbox") el.checked = !!s[el.name];
+    else el.value = s[el.name] ?? "";
+  }
+  const info = [];
+  info.push(state.info.ollama_error ? `⚠ ${state.info.ollama_error}` : `Ollama ${state.info.ollama} conectado.`);
+  info.push(state.info.playwright ? "Playwright instalado: browser_screenshot disponível." :
+    "Playwright não instalado: sem browser_screenshot (veja o README para ativar).");
+  $("#settings-info").innerHTML = info.map(esc).join("<br>");
+  $("#modal-settings").classList.remove("hidden");
+}
+$("#save-settings").onclick = async () => {
+  const f = $("#settings-form");
+  const changes = {};
+  for (const el of f.elements) {
+    if (!el.name) continue;
+    changes[el.name] = el.type === "checkbox" ? el.checked : el.value;
+  }
+  try {
+    await saveSettings(changes);
+    $("#modal-settings").classList.add("hidden");
+    await loadState();
+    toast("Configurações salvas. Valem a partir da próxima mensagem.");
+  } catch (e) { toast(e.message, 6000); }
+};
+$$("[data-pick]").forEach((b) => (b.onclick = () => {
+  const input = $(`[name=${b.dataset.pick}]`);
+  pickFolder(input.value, (p) => (input.value = p));
+}));
+
+// ------------------------------------------------------------ ligações
+$("#send").onclick = () => send();
+$("#stop").onclick = () => state.current && api(`/api/sessions/${state.current.id}/stop`, { body: {} }).catch((e) => toast(e.message));
+$("#new-session").onclick = () => newSession();
+$("#open-settings").onclick = openSettings;
+$("#toggle-sidebar").onclick = () => $("#sidebar").classList.toggle("show");
+$("#attach").onclick = () => $("#file-input").click();
+$("#file-input").onchange = (e) => { addFiles(e.target.files); e.target.value = ""; };
+$$(".modal .close").forEach((b) => (b.onclick = () => b.closest(".modal").classList.add("hidden")));
+$$(".modal").forEach((m) => m.addEventListener("mousedown", (e) => { if (e.target === m) m.classList.add("hidden"); }));
+$("#todos .todos-head").onclick = () => $("#todos").classList.toggle("collapsed");
+$$(".suggestions button").forEach((b) => (b.onclick = () => { $("#input").value = b.textContent; autoGrow(); $("#input").focus(); }));
+
+const input = $("#input");
+input.addEventListener("input", autoGrow);
+input.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+});
+input.addEventListener("paste", (e) => {
+  const files = [...(e.clipboardData?.files || [])];
+  if (files.some((f) => f.type.startsWith("image/"))) { e.preventDefault(); addFiles(files); }
+});
+const box = $(".composer-box");
+document.addEventListener("dragover", (e) => { e.preventDefault(); box.classList.add("drag"); });
+document.addEventListener("dragleave", (e) => { if (!e.relatedTarget) box.classList.remove("drag"); });
+document.addEventListener("drop", (e) => { e.preventDefault(); box.classList.remove("drag"); addFiles(e.dataTransfer.files); });
+
+$("#model-select").onchange = async (e) => {
+  try { await saveSettings({ model: e.target.value }); toast(`Modelo: ${e.target.value}`); } catch (err) { toast(err.message); }
+};
+$$("#mode-switch button").forEach((b) => (b.onclick = async () => {
+  try {
+    await saveSettings({ mode: b.dataset.mode });
+    setModeButtons(b.dataset.mode);
+    toast(`Modo: ${MODE_NAMES[b.dataset.mode]}` + (state.running ? " (vale a partir da próxima ação)" : ""));
+  } catch (err) { toast(err.message); }
+}));
+$("#workdir-chip").onclick = () => {
+  if (!state.current) return;
+  pickFolder(state.current.workdir, async (p) => {
+    try { await api(`/api/sessions/${state.current.id}`, { method: "PATCH", body: { workdir: p } }); }
+    catch (e) { toast(e.message); }
+  });
+};
+$("#session-title").ondblclick = (e) => {
+  const el = e.target;
+  el.contentEditable = "true";
+  el.focus();
+  document.getSelection().selectAllChildren(el);
+  const finish = async () => {
+    el.contentEditable = "false";
+    const title = el.textContent.trim();
+    if (title && state.current && title !== state.current.title)
+      await api(`/api/sessions/${state.current.id}`, { method: "PATCH", body: { title } }).catch((er) => toast(er.message));
+  };
+  el.onblur = finish;
+  el.onkeydown = (k) => { if (k.key === "Enter") { k.preventDefault(); el.blur(); } };
+};
+document.addEventListener("click", (e) => {
+  const img = e.target.closest(".msg-images img, .tool-images img, .md img");
+  if (img) { $("#lightbox img").src = img.src; $("#lightbox").classList.remove("hidden"); return; }
+  if (e.target.closest("#lightbox")) { $("#lightbox").classList.add("hidden"); return; }
+  const copy = e.target.closest(".code .copy");
+  if (copy) {
+    navigator.clipboard?.writeText($("code", copy.closest(".code")).textContent);
+    copy.textContent = "copiado"; setTimeout(() => (copy.textContent = "copiar"), 1200);
+  }
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    $$(".modal, #lightbox").forEach((m) => m.classList.add("hidden"));
+    if (state.running && document.activeElement === input) $("#stop").click();
+  }
+});
+
+// ------------------------------------------------------------ início
+(async function init() {
+  try {
+    await loadState();
+  } catch (e) {
+    toast("Não consegui falar com o servidor do harness: " + e.message, 8000);
+    return;
+  }
+  await loadSessions();
+  const last = localStorage.getItem("harness.session");
+  if (last && state.sessions.some((s) => s.id === last)) await openSession(last);
+  else if (state.sessions.length) await openSession(state.sessions[0].id);
+  else await newSession();
+  if (!state.info.settings.model) setTimeout(openSettings, 400);
+  setInterval(() => { if (!document.hidden) loadSessions().catch(() => {}); }, 15000);
+})();

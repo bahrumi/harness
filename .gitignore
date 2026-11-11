@@ -1,10 +1,4 @@
-*.pyc
-.env
 __pycache__/
-profiles/
-sessions/
-settings.json
-system_prompt.md
-workspace/
-.claude/worktrees/
-imagegen_workflow.json
+*.pyc
+.venv/
+data/
