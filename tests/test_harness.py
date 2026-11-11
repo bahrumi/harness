@@ -67,6 +67,11 @@ class ToolTests(unittest.TestCase):
         r = T.t_bash(self.ctx, {"command": "sleep 5", "timeout": 1})
         self.assertIn("interrompido", r.text)
 
+    def test_ansi_stripped(self):
+        r = T.t_bash(self.ctx, {"command": "printf '\\033[31mvermelho\\033[0m ok\\n'"})
+        self.assertIn("vermelho ok", r.text)
+        self.assertNotIn("\x1b", r.text)
+
     def test_command_leaving_child_running(self):
         import io
         import contextlib

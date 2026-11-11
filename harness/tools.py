@@ -79,6 +79,14 @@ def is_inside(path, root):
         return False
 
 
+_ANSI_RX = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[()][0-9A-B]|\r(?!\n)")
+
+
+def strip_ansi(text):
+    """Tira cores e códigos de controle do terminal (só gastam contexto e sujam a interface)."""
+    return _ANSI_RX.sub("", text)
+
+
 def clip(text, limit=MAX_TOOL_OUTPUT):
     if len(text) <= limit:
         return text
@@ -191,7 +199,7 @@ def run_command(command, cwd, timeout, stop_event, on_output=None):
                 if not raw:
                     break
                 if not finished.is_set():
-                    chunks.append(raw.decode("utf-8", "replace"))
+                    chunks.append(strip_ansi(raw.decode("utf-8", "replace")))
         except (ValueError, OSError):
             pass  # pipe fechado
         finally:
@@ -270,7 +278,7 @@ class ProcessRegistry:
     def output(self, key, tail_chars=8000):
         info = self.get(key)
         try:
-            data = info["log"].read_bytes().decode("utf-8", "replace")
+            data = strip_ansi(info["log"].read_bytes().decode("utf-8", "replace"))
         except OSError:
             data = ""
         return data[-tail_chars:]
@@ -817,7 +825,9 @@ TOOLS = [
          "Run a shell command in the working directory and return its output (stdout+stderr) and exit code. "
          f"Shell: {'PowerShell' if IS_WINDOWS else 'bash'}. Non-interactive: stdin is closed, so pass flags like -y. "
          "Each call starts a fresh shell in the working directory (use `cd dir && ...`). "
-         "Use background=true for servers/watchers/long jobs, then process_output to read their logs.",
+         "To start a server, watcher or any long-running process, use background=true (do NOT append `&` or use "
+         "nohup): it returns an id at once, and process_output shows its logs. Then test it with a separate call, "
+         "e.g. curl.",
          {"command": _p(S, "The command to run"),
           "timeout": _p(I, "Seconds before the command is killed (default from settings)"),
           "cwd": _p(S, "Directory to run in (default: working directory)"),
