@@ -48,6 +48,18 @@ def environment_block(workdir, tools):
     return "# Environment\n" + "\n".join(lines)
 
 
+MEMORY = """# Project memory (AGENTS.md)
+`AGENTS.md` in the working directory is your persistent memory for this project. It is loaded into this prompt at \
+the start of every request, and it survives when old conversation is summarized or a new conversation starts.
+- When you learn something durable that a future session would need, add it to AGENTS.md with edit_file \
+(or write_file to create it): how to build/test/run, project structure, conventions, important decisions and why, \
+gotchas you hit, the user's stated preferences.
+- Keep it short and organized in sections (e.g. Commands, Structure, Conventions, Decisions, Notes). Update or \
+remove entries that became wrong instead of appending duplicates.
+- Do not log routine progress or chat there; it is reference material, not a diary.
+- If the user says "remember ..." / "lembre ...", write it to AGENTS.md."""
+
+
 def project_instructions(workdir):
     """Lê AGENTS.md / CLAUDE.md da pasta de trabalho, se existirem."""
     out = []
@@ -61,13 +73,16 @@ def project_instructions(workdir):
             out.append(f"## {name}\n{text}")
     if not out:
         return ""
-    return "# Project instructions (from files in the working directory)\n" + "\n\n".join(out)
+    return ("# Project instructions and memory (from files in the working directory; follow them)\n"
+            + "\n\n".join(out))
 
 
 def build_system_prompt(workdir, tools, mode, extra=""):
     parts = [BASE, environment_block(workdir, tools)]
     if mode == "readonly":
         parts.append("# Mode\nRead-only mode: you can inspect and explain, but you cannot modify files or run commands.")
+    else:
+        parts.append(MEMORY)
     pi = project_instructions(workdir)
     if pi:
         parts.append(pi)

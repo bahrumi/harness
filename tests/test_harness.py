@@ -161,7 +161,7 @@ class EndToEndTests(unittest.TestCase):
         self.work = Path(self.tmp.name) / "work"
         self.work.mkdir()
         self.fake = FakeOllama()
-        self.app = App(Path(self.tmp.name) / "data")
+        self.app = App(Path(self.tmp.name) / "data", legacy_dir=None)
         self.app.settings.update({"ollama_url": self.fake.url, "model": "fake:latest", "workdir": str(self.work)})
         self.server, _ = make_server("127.0.0.1", 0, self.app)
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}"

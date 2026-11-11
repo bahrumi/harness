@@ -15,16 +15,51 @@ from urllib.parse import parse_qs, unquote, urlparse
 from . import __version__
 from . import tools as T
 from .agent import Runner
-from .config import DATA_DIR, MODES, STATIC_DIR, Settings
+import threading
+
+from .config import DATA_DIR, MODES, ROOT, STATIC_DIR, Settings
 from .ollama import Ollama, OllamaError
 from .sessions import SessionStore
 
 
 class App:
-    def __init__(self, data_dir=DATA_DIR):
+    def __init__(self, data_dir=DATA_DIR, legacy_dir=ROOT / "sessions"):
         self.settings = Settings(Path(data_dir) / "settings.json")
         self.store = SessionStore(Path(data_dir) / "sessions")
         self.processes = T.ProcessRegistry()
+        self.imported = self.store.import_legacy(legacy_dir) if legacy_dir else []
+
+    def compact_on_start(self, wait=False):
+        """Ao iniciar: resume, uma de cada vez, as conversas que já passaram do limite do contexto."""
+        def work():
+            if not self.settings["auto_compact"]:
+                return
+            for _ in range(30):  # espera o Ollama subir (até ~1 min)
+                try:
+                    self.ollama().version()
+                    break
+                except OllamaError:
+                    time.sleep(2)
+            else:
+                return
+            for info in self.store.list():
+                s = self.store.get(info["id"])
+                if not s or not s.messages:
+                    continue
+                with s.lock:
+                    if s.runner is not None:
+                        continue
+                    runner = Runner(s, self.settings, self.processes)
+                    runner._force_compact = False
+                    s.runner = runner
+                runner._run_safe(None)
+                if s.summary and s.summary.get("ts", 0) > time.time() - 600:
+                    print(f"  resumida ao iniciar: {s.title}")
+        t = threading.Thread(target=work, daemon=True)
+        t.start()
+        if wait:
+            t.join()
+        return t
 
     def ollama(self):
         return Ollama(self.settings["ollama_url"])
@@ -308,6 +343,20 @@ def send_message(h, sid, query):
     return {"ok": True}
 
 
+@route("POST", "/api/sessions/([\\w-]+)/compact")
+def compact_session(h, sid, query):
+    """Resume a conversa agora (botão "Resumir")."""
+    s = _session(h, sid)
+    with s.lock:
+        if s.runner is not None:
+            raise HttpError(409, "o agente está trabalhando; o resumo automático acontece sozinho quando precisa")
+        runner = Runner(s, h.app.settings, h.app.processes)
+        s.runner = runner
+        s.live["running"] = True
+    runner.start_compact()
+    return {"ok": True}
+
+
 @route("POST", "/api/sessions/([\\w-]+)/stop")
 def stop_session(h, sid, query):
     s = _session(h, sid)
@@ -338,6 +387,10 @@ def truncate(h, sid, query):
         if not 0 <= idx <= len(s.messages):
             raise HttpError(400, "índice inválido")
         s.messages = s.messages[:idx]
+        if s.summary and idx < s.summary["upto"] + 2:
+            s.summary = None  # o resumo cobria mensagens que foram apagadas
+        elif s.summary:
+            s.summary["at"] = min(s.summary["at"], idx)
     s.save()
     return s.to_dict()
 

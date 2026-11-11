@@ -8,6 +8,7 @@ import traceback
 import uuid
 from pathlib import Path
 
+from . import compact as C
 from . import tools as T
 from .ollama import Ollama, OllamaError
 from .prompt import build_system_prompt
@@ -69,20 +70,30 @@ def parse_text_tool_calls(content, known):
 
 # ---------------------------------------------------------------- contexto
 
+def estimate_stored(m):
+    """Tokens aproximados de uma mensagem do histórico salvo."""
+    chars = len(m.get("content") or "") + len(json.dumps(m.get("tool_calls", ""))) + 20
+    return int(chars / CHARS_PER_TOKEN) + len(m.get("_images") or []) * TOKENS_PER_IMAGE
+
+
 def _estimate(messages):
     chars = sum(len(m.get("content") or "") + len(json.dumps(m.get("tool_calls", ""))) for m in messages)
     imgs = sum(len(m.get("images") or []) for m in messages)
     return int(chars / CHARS_PER_TOKEN) + imgs * TOKENS_PER_IMAGE
 
 
-def build_messages(session, system_prompt, settings, vision):
+def build_messages(session, system_prompt, settings, vision, trim=True):
     """Converte o histórico salvo no formato do Ollama, cuidando do tamanho do contexto."""
     stored = session.messages
+    summary = getattr(session, "summary", None)
+    start = summary["upto"] if summary else 0
     keep_images = max(int(settings.get("keep_images", 4)), 0) if vision else 0
 
     # quais imagens (das mais recentes) continuam no contexto
     all_imgs = []
     for i, m in enumerate(stored):
+        if i < start:
+            continue
         for p in m.get("_images") or []:
             all_imgs.append((i, p))
     keep = set(all_imgs[-keep_images:]) if keep_images else set()
@@ -115,6 +126,8 @@ def build_messages(session, system_prompt, settings, vision):
             pending_names.clear()
 
     for i, m in enumerate(stored):
+        if i < start:
+            continue
         role = m["role"]
         if role != "tool":
             flush_tool_images()
@@ -138,9 +151,20 @@ def build_messages(session, system_prompt, settings, vision):
             pending_names.extend(Path(p).name for p in m.get("_images") or [])
     flush_tool_images()
 
+    if summary:
+        note = ("[Summary of the earlier part of this conversation, written automatically because the context "
+                "window was filling up. The full history is no longer available to you; rely on this summary.]\n\n"
+                + summary["text"])
+        if msgs and msgs[0]["role"] == "user":
+            msgs[0] = dict(msgs[0], content=note + "\n\n---\n\n" + msgs[0]["content"])
+        else:
+            msgs.insert(0, {"role": "user", "content": note + "\n\n---\nContinue from where you left off."})
+
     budget = int(settings.get("num_ctx", 32768)) - OUTPUT_RESERVE
     sys_msg = {"role": "system", "content": system_prompt}
     trimmed = False
+    if not trim:  # só para estimar o tamanho real
+        return [sys_msg] + msgs
 
     # 1) encurtar resultados antigos de ferramentas
     if _estimate([sys_msg] + msgs) > budget:
@@ -181,11 +205,18 @@ class Runner:
         self.stop_event = threading.Event()
         self._approvals = {}
         self.thread = None
+        self.ratio = 1.0  # calibra a estimativa de tokens com a contagem real do Ollama
 
     # ---- controle
     def start(self, user_message):
         self.session.runner = self
         self.thread = threading.Thread(target=self._run_safe, args=(user_message,), daemon=True)
+        self.thread.start()
+
+    def start_compact(self, force=True):
+        self.session.runner = self
+        self._force_compact = force
+        self.thread = threading.Thread(target=self._run_safe, args=(None,), daemon=True)
         self.thread.start()
 
     def stop(self):
@@ -204,16 +235,21 @@ class Runner:
     # ---- loop
     def _run_safe(self, user_message):
         s = self.session
-        s.emit("status", running=True, text="pensando…")
+        if user_message is not None or getattr(self, "_force_compact", True):
+            s.emit("status", running=True, text="pensando…" if user_message else "resumindo a conversa…")
         try:
-            self._run(user_message)
+            if user_message is None:
+                self._compact_only()
+            else:
+                self._run(user_message)
         except OllamaError as e:
             s.emit("error", text=str(e))
         except Exception as e:  # nunca deixar a sessão travada como "rodando"
             traceback.print_exc()
             s.emit("error", text=f"erro interno: {type(e).__name__}: {e}")
         finally:
-            s.save()
+            if user_message is not None:
+                s.save()
             s.runner = None
             s.emit("done")
 
@@ -224,7 +260,7 @@ class Runner:
         s.emit("message", message=msg)
         s.save()
 
-    def _run(self, user_message):
+    def _prepare(self, compact_only=False):
         s, st = self.session, self.settings
         model = st.get("model")
         if not model:
@@ -232,20 +268,64 @@ class Runner:
         client = Ollama(st["ollama_url"])
         caps = client.capabilities(model)
         vision = caps is None or "vision" in caps  # desconhecido: deixa tentar
-        if caps is not None and "tools" not in caps:
-            s.emit("error", text=f"aviso: o Ollama diz que '{model}' não suporta tools; o agente pode não funcionar.")
-        if user_message.get("_images") and caps is not None and "vision" not in caps:
-            s.emit("error", text=f"aviso: '{model}' não tem visão; as imagens anexadas serão ignoradas pelo modelo.")
-        if caps is not None and "vision" not in caps:
-            vision = False
-
+        max_ctx = client.context_length(model)
+        if max_ctx and int(st["num_ctx"]) > max_ctx:
+            st["num_ctx"] = max_ctx  # nunca pedir mais contexto do que o modelo aguenta
         workdir = Path(s.workdir or st["workdir"])
         if not workdir.is_dir():
-            raise OllamaError(f"a pasta de trabalho não existe: {workdir}")
+            if compact_only:
+                workdir = Path(st["workdir"])  # só resumir: a pasta não importa
+            else:
+                raise OllamaError(f"a pasta de trabalho não existe: {workdir}. Troque no 📁 do topo.")
         mode = st["mode"]
         tools = T.available_tools(vision, st.get("internet", True), mode)
-        tool_map = {t.name: t for t in tools}
         system_prompt = build_system_prompt(str(workdir), tools, mode, st.get("extra_prompt", ""))
+        return client, model, caps, vision, workdir, tools, system_prompt
+
+    def _compact_only(self):
+        client, model, caps, vision, workdir, tools, system_prompt = self._prepare(compact_only=True)
+        self._maybe_compact(client, model, caps, system_prompt, vision, force=getattr(self, "_force_compact", True))
+
+    def _maybe_compact(self, client, model, caps, system_prompt, vision, force=False):
+        """Resume a parte antiga da conversa se o contexto estiver perto do limite (ou se force=True)."""
+        s, st = self.session, self.settings
+        num_ctx = int(st["num_ctx"])
+        est = int(_estimate(build_messages(s, system_prompt, st, vision, trim=False)) * self.ratio)
+        limit = num_ctx * max(min(int(st.get("compact_at", 75)), 95), 30) / 100
+        if not force and (not st.get("auto_compact", True) or est < limit):
+            return False
+        start = s.summary["upto"] if s.summary else 0
+        cut = C.choose_cut(s.messages, start, min(int(num_ctx * 0.25), est // 3), estimate_stored)
+        if cut is None:
+            if force:
+                s.emit("error", text="ainda não há o que resumir nesta conversa.")
+            return False
+        s.emit("status", running=True, text=f"contexto em ~{est * 100 // num_ctx}%: resumindo a conversa…")
+        try:
+            text = C.summarize(client, model, s.messages[start:cut], s.summary["text"] if s.summary else "",
+                               num_ctx, CHARS_PER_TOKEN / self.ratio, caps is not None and "thinking" in caps,
+                               self.stop_event, st.get("keep_alive", "30m"),
+                               lambda n: s.emit("status", running=True, text=f"resumindo a conversa… ({n} caracteres)"))
+        except OllamaError as e:
+            s.emit("error", text=f"não consegui resumir a conversa: {e}")
+            return False
+        if self.stop_event.is_set() or not text:
+            return False
+        with s.lock:
+            s.summary = C.make_summary_record(text, cut, len(s.messages))
+        s.save()
+        after = int(_estimate(build_messages(s, system_prompt, st, vision, trim=False)) * self.ratio)
+        s.emit("compacted", summary=s.summary, before=est, after=after, num_ctx=num_ctx, auto=not force)
+        return True
+
+    def _run(self, user_message):
+        s, st = self.session, self.settings
+        client, model, caps, vision, workdir, tools, system_prompt = self._prepare()
+        tool_map = {t.name: t for t in tools}
+        if caps is not None and "tools" not in caps:
+            s.emit("error", text=f"aviso: o Ollama diz que '{model}' não suporta tools; o agente pode não funcionar.")
+        if user_message.get("_images") and not vision:
+            s.emit("error", text=f"aviso: '{model}' não tem visão; as imagens anexadas serão ignoradas pelo modelo.")
 
         if s.title in ("", "Nova conversa") and user_message.get("content"):
             s.title = user_message["content"].strip().splitlines()[0][:70] or "Conversa com imagem"
@@ -260,8 +340,14 @@ class Runner:
         for step in range(1, max_steps + 1):
             if self.stop_event.is_set():
                 break
+            # refeito a cada passo: pega mudanças no AGENTS.md (memória do projeto)
+            system_prompt = build_system_prompt(str(workdir), tools, self.settings_obj["mode"], st.get("extra_prompt", ""))
+            self._maybe_compact(client, model, caps, system_prompt, vision)
+            if self.stop_event.is_set():
+                break
             s.emit("status", running=True, text=f"passo {step}: gerando…")
             messages = build_messages(s, system_prompt, st, vision)
+            sent_estimate = _estimate(messages)
             payload = {"model": model, "messages": messages, "tools": [t.schema for t in tools],
                        "options": {"num_ctx": int(st["num_ctx"])}, "keep_alive": st.get("keep_alive", "30m")}
             if st.get("temperature") is not None:
@@ -272,6 +358,9 @@ class Runner:
             assistant = self._stream(client, payload, set(tool_map))
             if assistant is None:  # interrompido antes de qualquer coisa
                 break
+            real = (assistant.get("_usage") or {}).get("prompt_tokens") or 0
+            if sent_estimate and real > sent_estimate * self.ratio:
+                self.ratio = min(real / sent_estimate, 3.0)
             self._add(assistant)
             calls = assistant.get("tool_calls") or []
             if not calls:

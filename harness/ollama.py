@@ -52,6 +52,7 @@ class Ollama:
                 "size": m.get("size", 0),
                 "parameter_size": (m.get("details") or {}).get("parameter_size", ""),
                 "capabilities": sorted(caps) if caps is not None else None,
+                "context_length": self.context_length(name, m.get("digest", "")),
             })
         return out
 
@@ -73,6 +74,17 @@ class Ollama:
         except OllamaError:
             return None
         return set(caps) if caps else None
+
+    def context_length(self, model, digest=""):
+        """Contexto máximo do modelo (model_info.<arch>.context_length); None se desconhecido."""
+        try:
+            info = self.show(model, digest).get("model_info") or {}
+        except OllamaError:
+            return None
+        for key, value in info.items():
+            if key.endswith(".context_length") and isinstance(value, int):
+                return value
+        return None
 
     def chat_stream(self, payload, stop_event=None):
         """Gera os pedaços (dicts) do /api/chat em stream. Para cedo se stop_event for setado."""

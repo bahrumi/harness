@@ -29,6 +29,8 @@ def main():
         print(f"Não consegui abrir a porta {args.port}: {e}\nTente: --port {args.port + 1}")
         sys.exit(1)
     atexit.register(app.processes.kill_all)
+    if app.imported:
+        print(f"  {len(app.imported)} conversa(s) do harness antigo importada(s) (a pasta sessions/ original não foi alterada)")
 
     url = f"http://{'127.0.0.1' if args.host in ('0.0.0.0', '::') else args.host}:{args.port}"
     print(f"Harness {__version__}")
@@ -40,6 +42,7 @@ def main():
     except OllamaError as e:
         print(f"  AVISO: {e}\n  Inicie o Ollama (ollama serve) ou ajuste a URL em Configurações.")
     print(f"  Interface: {url}\n  Ctrl+C para sair.")
+    app.compact_on_start()
 
     if not args.no_browser:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()

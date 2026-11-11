@@ -36,14 +36,16 @@ DEFAULTS = {
     "command_timeout": 180,
     "internet": True,
     "max_image_side": 1568,
-    "keep_images": 4,  # quantas imagens recentes continuam no contexto
+    "keep_images": 4,
+    "auto_compact": True,  # resumir a conversa antes de estourar o contexto
+    "compact_at": 75,  # % da janela de contexto que dispara o resumo  # quantas imagens recentes continuam no contexto
     "keep_alive": "30m",
     "extra_prompt": "",
 }
 
 _TYPES = {
     "num_ctx": int, "max_steps": int, "command_timeout": int, "max_image_side": int,
-    "keep_images": int, "think": bool, "internet": bool,
+    "keep_images": int, "think": bool, "internet": bool, "auto_compact": bool, "compact_at": int,
 }
 
 

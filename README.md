@@ -89,16 +89,33 @@ o seu usuário pode fazer. Use numa pasta de projeto e com git.
 As ferramentas de imagem só aparecem para modelos com `vision`, e as de internet somem quando a internet está
 desligada nas Configurações.
 
-Se a pasta de trabalho tiver um `AGENTS.md` ou `CLAUDE.md`, ele vai junto no prompt de sistema (regras do
-projeto, comandos de build e teste, etc.).
+### Memória do projeto (AGENTS.md)
+
+O `AGENTS.md` da pasta de trabalho é a memória do agente nesse projeto. Ele vai no prompt de sistema a cada passo,
+e o agente é instruído a **registrar lá** o que vale guardar: comandos de build e teste, estrutura, convenções,
+decisões e preferências suas (diga "lembre que…"). O arquivo sobrevive ao resumo automático e a conversas novas.
+Um `CLAUDE.md` também é lido.
+
+## Conversas do harness antigo
+
+Na primeira vez que sobe, o harness importa as conversas da versão anterior (`sessions/<id>/meta.json` +
+`history.json`, na pasta do repositório) para `data/sessions/`. A pasta `sessions/` original não é alterada. Ao
+iniciar, toda conversa que já passou do limite de resumo é **resumida em segundo plano**, uma de cada vez, assim
+que o Ollama responder. Com isso dá para continuar um projeto cuja conversa tinha estourado o contexto: abra a
+conversa e peça para continuar.
 
 ## Configurações
 
 Em ⚙ **Configurações** (salvas em `data/settings.json`):
 
 - **Janela de contexto (`num_ctx`)**: o Ollama usa um contexto pequeno por padrão, e um agente precisa de muito.
-  O padrão aqui é 32768; aumente se couber na sua placa. Quando a conversa passa do limite, o harness encurta as
-  saídas antigas de ferramentas e, se precisar, descarta as trocas mais antigas.
+  O padrão aqui é 32768. As Configurações mostram o **máximo que o modelo aguenta** (lido do Ollama), com um botão
+  para usar esse valor. O harness nunca pede mais que o máximo. Mais contexto ocupa mais memória de vídeo.
+- **Resumo automático**: quando a conversa passa de 75% do contexto (ajustável), o próprio modelo resume a parte
+  antiga: pedidos, estado atual, arquivos, comandos, erros, decisões, pendências e o próximo passo. As mensagens
+  recentes continuam inteiras. O histórico completo continua salvo e visível, com uma divisória mostrando o resumo.
+  O link **resumir**, ao lado do medidor de contexto, faz isso na hora. Se mesmo assim não couber, o harness encurta
+  as saídas antigas de ferramentas.
 - **Raciocínio (thinking)**: liga o `think` dos modelos que suportam. O pensamento aparece recolhido na interface.
 - **Imagens mantidas no contexto**: só as N mais recentes vão ao modelo (as outras viram um aviso), para não
   estourar o contexto. As imagens são reduzidas para o **lado máximo** antes de ir.

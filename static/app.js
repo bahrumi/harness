@@ -63,7 +63,8 @@ function modelLabel(m) {
   if (caps.includes("vision")) tags.push("👁");
   if (caps.includes("thinking")) tags.push("💭");
   if (m.capabilities && !caps.includes("tools")) tags.push("(sem tools)");
-  return `${m.name}${m.parameter_size ? " · " + m.parameter_size : ""} ${tags.join(" ")}`;
+  const ctx = m.context_length ? ` · ${Math.round(m.context_length / 1024)}k ctx` : "";
+  return `${m.name}${m.parameter_size ? " · " + m.parameter_size : ""}${ctx} ${tags.join(" ")}`;
 }
 
 function fillModelSelect(sel, value) {
@@ -144,7 +145,11 @@ function renderSnapshot(snap) {
   $("#session-title").textContent = s.title || "Nova conversa";
   $("#workdir-chip span").textContent = s.workdir || "";
   $("#workdir-chip").title = `Pasta de trabalho: ${s.workdir}\nClique para trocar`;
-  s.messages.forEach((m, i) => renderMessage(m, i));
+  s.messages.forEach((m, i) => {
+    if (s.summary && i === s.summary.at) renderCompacted(s.summary);
+    renderMessage(m, i);
+  });
+  if (s.summary && s.summary.at >= s.messages.length) renderCompacted(s.summary);
   renderTodos(s.todos || []);
   renderUsage(s.usage);
   const live = snap.live;
@@ -198,6 +203,16 @@ function renderMessage(m, index) {
   } else if (m.role === "tool") {
     fillToolResult(m);
   }
+}
+
+function renderCompacted(summary, info) {
+  const d = document.createElement("details");
+  d.className = "compacted";
+  const stats = info && info.before ? ` · ~${(info.before / 1000).toFixed(1)}k → ~${(info.after / 1000).toFixed(1)}k tokens` : "";
+  d.innerHTML = `<summary><span>Conversa resumida para caber no contexto${stats}</span><em>ver resumo</em></summary>
+    <div class="md"></div><div class="compact-note">O modelo agora vê este resumo no lugar das mensagens acima; elas continuam aqui só para você.</div>`;
+  $(".md", d).innerHTML = MD.render(summary.text);
+  $("#messages").appendChild(d);
 }
 
 function thinkingEl(text, open) {
@@ -394,12 +409,18 @@ function renderTodos(todos) {
 
 function renderUsage(u) {
   const el = $("#usage");
-  if (!u || !u.num_ctx) { el.innerHTML = ""; return; }
+  if (!u || !u.num_ctx) { el.innerHTML = state.current && state.current.messages.length ? compactBtn() : ""; return; }
   const pct = Math.min(100, Math.round((u.context / u.num_ctx) * 100));
   const color = pct > 85 ? "var(--err)" : pct > 65 ? "var(--warn)" : "var(--ok)";
   el.innerHTML = `contexto ${(u.context / 1000).toFixed(1)}k/${Math.round(u.num_ctx / 1000)}k<span class="bar"><i style="width:${pct}%;background:${color}"></i></span>` +
-    (u.tok_per_s ? `${u.tok_per_s} tok/s` : "");
-  el.title = `prompt: ${u.prompt_tokens} tokens · resposta: ${u.output_tokens} tokens` + (u.ttft ? ` · 1º token em ${u.ttft}s` : "");
+    (u.tok_per_s ? `${u.tok_per_s} tok/s` : "") + compactBtn();
+  const s = state.info.settings;
+  el.title = `prompt: ${u.prompt_tokens} tokens · resposta: ${u.output_tokens} tokens` + (u.ttft ? ` · 1º token em ${u.ttft}s` : "") +
+    (s.auto_compact ? `\nresumo automático em ${s.compact_at}% do contexto` : "\nresumo automático desligado");
+}
+
+function compactBtn() {
+  return state.running ? "" : ` <button id="compact-now" class="link" title="Resumir a parte antiga da conversa agora, para liberar contexto">resumir</button>`;
 }
 
 function setRunning(running, text) {
@@ -409,6 +430,7 @@ function setRunning(running, text) {
   const st = $("#status-text");
   st.textContent = running ? (text || "trabalhando…") : "";
   st.classList.toggle("busy", running);
+  if (state.current) renderUsage(state.current.usage);
   const s = state.sessions.find((x) => state.current && x.id === state.current.id);
   if (s && s.running !== running) { s.running = running; renderSessionList(); }
 }
@@ -470,6 +492,11 @@ function handleEvent(ev) {
     }
     case "todos": state.current.todos = ev.todos; renderTodos(ev.todos); break;
     case "usage": renderUsage(ev.usage); break;
+    case "compacted":
+      state.current.summary = ev.summary;
+      renderCompacted(ev.summary, ev);
+      scrollBottom();
+      break;
     case "title":
       $("#session-title").textContent = ev.title;
       loadSessions();
@@ -621,6 +648,7 @@ function openSettings() {
     if (el.type === "checkbox") el.checked = !!s[el.name];
     else el.value = s[el.name] ?? "";
   }
+  updateCtxHint();
   const info = [];
   info.push(state.info.ollama_error ? `⚠ ${state.info.ollama_error}` : `Ollama ${state.info.ollama} conectado.`);
   info.push(state.info.playwright ? "Playwright instalado: browser_screenshot disponível." :
@@ -628,6 +656,27 @@ function openSettings() {
   $("#settings-info").innerHTML = info.map(esc).join("<br>");
   $("#modal-settings").classList.remove("hidden");
 }
+function modelInfo(name) {
+  return (state.info.models || []).find((m) => m.name === name);
+}
+function updateCtxHint() {
+  const f = $("#settings-form");
+  const m = modelInfo(f.model.value);
+  const hint = $("#ctx-hint");
+  const max = m && m.context_length;
+  f.num_ctx.max = max || "";
+  if (max) {
+    const over = +f.num_ctx.value > max;
+    hint.innerHTML = `Máximo deste modelo: <b>${max.toLocaleString("pt-BR")}</b> tokens. ` +
+      `<button type="button" class="link" id="ctx-max">usar o máximo</button>` +
+      (over ? `<br><span class="warn">Acima do máximo: será usado ${max.toLocaleString("pt-BR")}.</span>` : "") +
+      `<br>Mais contexto ocupa mais memória (VRAM/RAM); se não couber, o Ollama joga parte para a CPU e fica lento.`;
+    $("#ctx-max").onclick = () => { f.num_ctx.value = max; updateCtxHint(); };
+  } else {
+    hint.textContent = "Não sei o máximo deste modelo (o Ollama não informou). Mais contexto ocupa mais memória de vídeo.";
+  }
+}
+
 $("#save-settings").onclick = async () => {
   const f = $("#settings-form");
   const changes = {};
@@ -642,6 +691,8 @@ $("#save-settings").onclick = async () => {
     toast("Configurações salvas. Valem a partir da próxima mensagem.");
   } catch (e) { toast(e.message, 6000); }
 };
+$("#settings-form").model.addEventListener("change", updateCtxHint);
+$("#settings-form").num_ctx.addEventListener("input", updateCtxHint);
 $$("[data-pick]").forEach((b) => (b.onclick = () => {
   const input = $(`[name=${b.dataset.pick}]`);
   pickFolder(input.value, (p) => (input.value = p));
@@ -709,6 +760,10 @@ document.addEventListener("click", (e) => {
   const img = e.target.closest(".msg-images img, .tool-images img, .md img");
   if (img) { $("#lightbox img").src = img.src; $("#lightbox").classList.remove("hidden"); return; }
   if (e.target.closest("#lightbox")) { $("#lightbox").classList.add("hidden"); return; }
+  if (e.target.id === "compact-now" && state.current) {
+    api(`/api/sessions/${state.current.id}/compact`, { body: {} }).catch((er) => toast(er.message));
+    return;
+  }
   const copy = e.target.closest(".code .copy");
   if (copy) {
     navigator.clipboard?.writeText($("code", copy.closest(".code")).textContent);

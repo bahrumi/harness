@@ -5,10 +5,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 class FakeOllama:
-    def __init__(self, script=None, capabilities=("completion", "tools", "vision", "thinking")):
+    def __init__(self, script=None, capabilities=("completion", "tools", "vision", "thinking"), context_length=262144):
         self.script = list(script or [])
         self.requests = []
         self.capabilities = list(capabilities)
+        self.context_length = context_length
         fake = self
 
         class H(BaseHTTPRequestHandler):
@@ -35,7 +36,8 @@ class FakeOllama:
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 if self.path == "/api/show":
-                    return self._json({"capabilities": fake.capabilities})
+                    return self._json({"capabilities": fake.capabilities,
+                                       "model_info": {"general.architecture": "qwen3", "qwen3.context_length": fake.context_length}})
                 if self.path != "/api/chat":
                     self.send_response(404)
                     self.end_headers()
