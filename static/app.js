@@ -46,11 +46,11 @@ async function loadState() {
   const st = $("#ollama-status");
   if (state.info.ollama_error) {
     st.className = "ollama-status bad";
-    st.textContent = "Ollama offline";
+    st.textContent = `Ollama offline · harness ${state.info.version}`;
     st.title = state.info.ollama_error;
   } else {
     st.className = "ollama-status ok";
-    st.textContent = `Ollama ${state.info.ollama} · ${state.info.models.length} modelo(s)`;
+    st.textContent = `Ollama ${state.info.ollama} · ${state.info.models.length} modelo(s) · harness ${state.info.version}`;
     st.title = state.info.settings.ollama_url;
   }
   fillModelSelect($("#model-select"));
@@ -409,18 +409,23 @@ function renderTodos(todos) {
 
 function renderUsage(u) {
   const el = $("#usage");
-  if (!u || !u.num_ctx) { el.innerHTML = state.current && state.current.messages.length ? compactBtn() : ""; return; }
+  $("#compact-btn").disabled = !(state.current && state.current.messages.length);
+  if (!u || !u.num_ctx) { el.innerHTML = ""; return; }
   const pct = Math.min(100, Math.round((u.context / u.num_ctx) * 100));
   const color = pct > 85 ? "var(--err)" : pct > 65 ? "var(--warn)" : "var(--ok)";
   el.innerHTML = `contexto ${(u.context / 1000).toFixed(1)}k/${Math.round(u.num_ctx / 1000)}k<span class="bar"><i style="width:${pct}%;background:${color}"></i></span>` +
-    (u.tok_per_s ? `${u.tok_per_s} tok/s` : "") + compactBtn();
+    (u.tok_per_s ? `${u.tok_per_s} tok/s` : "");
   const s = state.info.settings;
   el.title = `prompt: ${u.prompt_tokens} tokens · resposta: ${u.output_tokens} tokens` + (u.ttft ? ` · 1º token em ${u.ttft}s` : "") +
     (s.auto_compact ? `\nresumo automático em ${s.compact_at}% do contexto` : "\nresumo automático desligado");
 }
 
-function compactBtn() {
-  return state.running ? "" : ` <button id="compact-now" class="link" title="Resumir a parte antiga da conversa agora, para liberar contexto">resumir</button>`;
+async function compactNow() {
+  if (!state.current) return;
+  try {
+    const r = await api(`/api/sessions/${state.current.id}/compact`, { body: {} });
+    toast(r.queued ? "Vai compactar antes do próximo passo do agente." : "Compactando a conversa…");
+  } catch (e) { toast(e.message); }
 }
 
 function setRunning(running, text) {
@@ -532,8 +537,14 @@ async function send(textOverride) {
   if (!state.current) return;
   const input = $("#input");
   const text = textOverride ?? input.value.trim();
+  if (/^\/(compact|compactar|resumir)$/i.test(text)) {
+    input.value = "";
+    autoGrow();
+    compactNow();
+    return;
+  }
   if (!text && !state.attachments.length) return;
-  if (state.running) { toast("O agente ainda está trabalhando. Pare-o ou espere."); return; }
+  if (state.running) { toast("O agente ainda está trabalhando. Pare-o ou espere (Compactar funciona mesmo assim)."); return; }
   if ("Notification" in window && Notification.permission === "default") Notification.requestPermission();
   const images = state.attachments.slice();
   input.value = "";
@@ -673,7 +684,8 @@ function updateCtxHint() {
       `<br>Mais contexto ocupa mais memória (VRAM/RAM); se não couber, o Ollama joga parte para a CPU e fica lento.`;
     $("#ctx-max").onclick = () => { f.num_ctx.value = max; updateCtxHint(); };
   } else {
-    hint.textContent = "Não sei o máximo deste modelo (o Ollama não informou). Mais contexto ocupa mais memória de vídeo.";
+    hint.textContent = m ? "O Ollama não informou o máximo deste modelo. Mais contexto ocupa mais memória de vídeo."
+      : "Modelo não encontrado na lista do Ollama. Mais contexto ocupa mais memória de vídeo.";
   }
 }
 
@@ -702,6 +714,7 @@ $$("[data-pick]").forEach((b) => (b.onclick = () => {
 $("#send").onclick = () => send();
 $("#stop").onclick = () => state.current && api(`/api/sessions/${state.current.id}/stop`, { body: {} }).catch((e) => toast(e.message));
 $("#new-session").onclick = () => newSession();
+$("#compact-btn").onclick = compactNow;
 $("#open-settings").onclick = openSettings;
 $("#toggle-sidebar").onclick = () => $("#sidebar").classList.toggle("show");
 $("#attach").onclick = () => $("#file-input").click();
@@ -760,10 +773,6 @@ document.addEventListener("click", (e) => {
   const img = e.target.closest(".msg-images img, .tool-images img, .md img");
   if (img) { $("#lightbox img").src = img.src; $("#lightbox").classList.remove("hidden"); return; }
   if (e.target.closest("#lightbox")) { $("#lightbox").classList.add("hidden"); return; }
-  if (e.target.id === "compact-now" && state.current) {
-    api(`/api/sessions/${state.current.id}/compact`, { body: {} }).catch((er) => toast(er.message));
-    return;
-  }
   const copy = e.target.closest(".code .copy");
   if (copy) {
     navigator.clipboard?.writeText($("code", copy.closest(".code")).textContent);

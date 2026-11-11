@@ -206,12 +206,17 @@ class Runner:
         self._approvals = {}
         self.thread = None
         self.ratio = 1.0  # calibra a estimativa de tokens com a contagem real do Ollama
+        self._compact_requested = False  # botão Compactar apertado durante a tarefa
 
     # ---- controle
     def start(self, user_message):
         self.session.runner = self
         self.thread = threading.Thread(target=self._run_safe, args=(user_message,), daemon=True)
         self.thread.start()
+
+    def request_compact(self):
+        self._compact_requested = True
+        self.session.emit("status", running=True, text="vai compactar antes do próximo passo…")
 
     def start_compact(self, force=True):
         self.session.runner = self
@@ -342,7 +347,8 @@ class Runner:
                 break
             # refeito a cada passo: pega mudanças no AGENTS.md (memória do projeto)
             system_prompt = build_system_prompt(str(workdir), tools, self.settings_obj["mode"], st.get("extra_prompt", ""))
-            self._maybe_compact(client, model, caps, system_prompt, vision)
+            force, self._compact_requested = self._compact_requested, False
+            self._maybe_compact(client, model, caps, system_prompt, vision, force=force)
             if self.stop_event.is_set():
                 break
             s.emit("status", running=True, text=f"passo {step}: gerando…")

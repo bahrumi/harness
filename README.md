@@ -114,7 +114,8 @@ Em ⚙ **Configurações** (salvas em `data/settings.json`):
 - **Resumo automático**: quando a conversa passa de 75% do contexto (ajustável), o próprio modelo resume a parte
   antiga: pedidos, estado atual, arquivos, comandos, erros, decisões, pendências e o próximo passo. As mensagens
   recentes continuam inteiras. O histórico completo continua salvo e visível, com uma divisória mostrando o resumo.
-  O link **resumir**, ao lado do medidor de contexto, faz isso na hora. Se mesmo assim não couber, o harness encurta
+  O botão **⇣ Compactar** no topo (ou digitar `/compact`) faz isso na hora. Com o agente trabalhando, ele compacta
+  antes do próximo passo. Se mesmo assim não couber, o harness encurta
   as saídas antigas de ferramentas.
 - **Raciocínio (thinking)**: liga o `think` dos modelos que suportam. O pensamento aparece recolhido na interface.
 - **Imagens mantidas no contexto**: só as N mais recentes vão ao modelo (as outras viram um aviso), para não

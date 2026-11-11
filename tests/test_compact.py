@@ -132,6 +132,32 @@ class AutoCompactTests(Base):
         self.assertEqual(s.messages[-1]["content"], "terminei")
         self.assertEqual(len(s.messages), 61 + 2)  # histórico completo continua salvo
 
+    def test_compact_button_while_running(self):
+        s = self.app.store.create(str(self.work))
+        s.messages = long_history(6, 200)  # pequena: não resumiria sozinha
+        self.fake.script = [
+            {"tool_calls": [("bash", {"command": "sleep 1"})]},
+            lambda body: {"content": "RESUMO-MANUAL"} if is_summary_request(body) else {"content": "errado"},
+            {"content": "pronto"},
+        ]
+        import urllib.request
+        base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+        def post(path):
+            req = urllib.request.Request(base + path, data=b"{}", method="POST", headers={"Content-Type": "application/json"})
+            with opener.open(req, timeout=5) as r:
+                return json.load(r)
+        post_msg = urllib.request.Request(base + f"/api/sessions/{s.id}/message", data=json.dumps({"text": "vai"}).encode(),
+                                          method="POST", headers={"Content-Type": "application/json"})
+        opener.open(post_msg, timeout=5).read()
+        time.sleep(0.4)  # o bash está rodando
+        self.assertEqual(post(f"/api/sessions/{s.id}/compact"), {"queued": True})
+        self.wait_idle(s)
+        self.assertEqual(s.summary["text"], "RESUMO-MANUAL")
+        self.assertEqual(s.messages[-1]["content"], "pronto")
+        self.assertIn("RESUMO-MANUAL", json.dumps(self.fake.requests[-1]["messages"]))
+
     def test_disabled(self):
         self.app.settings.update({"auto_compact": False})
         s = self.app.store.create(str(self.work))

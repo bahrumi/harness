@@ -27,6 +27,7 @@
         <button id="workdir-chip" class="chip" title="Pasta de trabalho do agente">📁 <span></span></button>
       </div>
       <div class="top-controls">
+        <button id="compact-btn" class="ghost" title="Compactar: resume a parte antiga da conversa para liberar contexto (também: digite /compact)">⇣ Compactar</button>
         <select id="model-select" title="Modelo do Ollama"></select>
         <div id="mode-switch" class="segmented" title="Quanto o agente pode fazer sem perguntar">
           <button data-mode="readonly" title="Só lê arquivos; não edita nem roda comandos">Leitura</button>
@@ -59,7 +60,7 @@
       <div class="composer-box">
         <button id="attach" class="icon" title="Anexar imagem">📎</button>
         <input id="file-input" type="file" accept="image/*" multiple hidden>
-        <textarea id="input" rows="1" placeholder="Peça algo ao agente… (Enter envia, Shift+Enter quebra linha, cole ou arraste imagens)"></textarea>
+        <textarea id="input" rows="1" placeholder="Peça algo ao agente… (Enter envia, Shift+Enter quebra linha, cole ou arraste imagens, /compact compacta)"></textarea>
         <button id="send" class="primary">Enviar</button>
         <button id="stop" class="danger hidden">Parar</button>
       </div>

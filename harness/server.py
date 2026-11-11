@@ -202,7 +202,16 @@ def _session(h, sid):
 
 @route("GET", "/")
 def index(h, query):
-    h.send_file(STATIC_DIR / "index.html")
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    for name in ("style.css", "md.js", "app.js"):
+        html = html.replace(f"/static/{name}\"", f"/static/{name}?v={__version__}\"")
+    body = html.encode()
+    h.send_response(200)
+    h.send_header("Content-Type", "text/html; charset=utf-8")
+    h.send_header("Content-Length", str(len(body)))
+    h.send_header("Cache-Control", "no-store")
+    h.end_headers()
+    h.wfile.write(body)
 
 
 @route("GET", "/static/(.+)")
@@ -349,7 +358,10 @@ def compact_session(h, sid, query):
     s = _session(h, sid)
     with s.lock:
         if s.runner is not None:
-            raise HttpError(409, "o agente está trabalhando; o resumo automático acontece sozinho quando precisa")
+            if getattr(s.runner, "_force_compact", None) is not None:
+                raise HttpError(409, "a conversa já está sendo compactada")
+            s.runner.request_compact()
+            return {"queued": True}
         runner = Runner(s, h.app.settings, h.app.processes)
         s.runner = runner
         s.live["running"] = True

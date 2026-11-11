@@ -78,12 +78,24 @@ class Ollama:
     def context_length(self, model, digest=""):
         """Contexto máximo do modelo (model_info.<arch>.context_length); None se desconhecido."""
         try:
-            info = self.show(model, digest).get("model_info") or {}
+            info = self.show(model, digest)
         except OllamaError:
             return None
-        for key, value in info.items():
-            if key.endswith(".context_length") and isinstance(value, int):
-                return value
+        found = []
+        for section in (info.get("model_info") or {}, info.get("projector_info") or {}):
+            for key, value in section.items():
+                if key == "context_length" or key.endswith(".context_length"):
+                    try:
+                        found.append(int(value))
+                    except (TypeError, ValueError):
+                        pass
+        if found:
+            return max(found)
+        # alguns modelos só trazem o valor nos parâmetros do Modelfile
+        for line in str(info.get("parameters") or "").splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[0] == "num_ctx" and parts[1].isdigit():
+                return int(parts[1])
         return None
 
     def chat_stream(self, payload, stop_event=None):
