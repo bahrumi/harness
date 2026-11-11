@@ -320,6 +320,10 @@ class Runner:
             s.summary = C.make_summary_record(text, cut, len(s.messages))
         s.save()
         after = int(_estimate(build_messages(s, system_prompt, st, vision, trim=False)) * self.ratio)
+        # a barrinha mostrava a contagem de antes da compactação até a próxima resposta do modelo
+        s.usage = {"prompt_tokens": after, "output_tokens": 0, "context": after, "num_ctx": num_ctx, "estimated": True}
+        s.save()
+        s.emit("usage", usage=s.usage)
         s.emit("compacted", summary=s.summary, before=est, after=after, num_ctx=num_ctx, auto=not force)
         return True
 

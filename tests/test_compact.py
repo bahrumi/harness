@@ -156,6 +156,7 @@ class AutoCompactTests(Base):
         self.wait_idle(s)
         self.assertEqual(s.summary["text"], "RESUMO-MANUAL")
         self.assertEqual(s.messages[-1]["content"], "pronto")
+        self.assertEqual(s.messages[-1]["content"], "pronto")
         self.assertIn("RESUMO-MANUAL", json.dumps(self.fake.requests[-1]["messages"]))
 
     def test_disabled(self):
@@ -188,6 +189,8 @@ class LegacyImportTests(Base):
         self.fake.script = [{"content": "Resumo do jogo"}]
         self.app.compact_on_start(wait=True)
         self.assertEqual(s.summary["text"], "Resumo do jogo")
+        self.assertTrue(s.usage["estimated"])
+        self.assertLess(s.usage["context"], 16384 * 0.75)  # a barrinha reflete o contexto já compactado
         self.assertTrue(is_summary_request(self.fake.requests[0]))
         self.assertIsNone(s.runner)
 

@@ -413,10 +413,11 @@ function renderUsage(u) {
   if (!u || !u.num_ctx) { el.innerHTML = ""; return; }
   const pct = Math.min(100, Math.round((u.context / u.num_ctx) * 100));
   const color = pct > 85 ? "var(--err)" : pct > 65 ? "var(--warn)" : "var(--ok)";
-  el.innerHTML = `contexto ${(u.context / 1000).toFixed(1)}k/${Math.round(u.num_ctx / 1000)}k<span class="bar"><i style="width:${pct}%;background:${color}"></i></span>` +
+  el.innerHTML = `contexto ${u.estimated ? "~" : ""}${(u.context / 1000).toFixed(1)}k/${Math.round(u.num_ctx / 1000)}k<span class="bar"><i style="width:${pct}%;background:${color}"></i></span>` +
     (u.tok_per_s ? `${u.tok_per_s} tok/s` : "");
   const s = state.info.settings;
-  el.title = `prompt: ${u.prompt_tokens} tokens · resposta: ${u.output_tokens} tokens` + (u.ttft ? ` · 1º token em ${u.ttft}s` : "") +
+  el.title = (u.estimated ? "estimativa depois de compactar; o número exato vem na próxima resposta do modelo"
+    : `prompt: ${u.prompt_tokens} tokens · resposta: ${u.output_tokens} tokens`) + (u.ttft ? ` · 1º token em ${u.ttft}s` : "") +
     (s.auto_compact ? `\nresumo automático em ${s.compact_at}% do contexto` : "\nresumo automático desligado");
 }
 
@@ -496,7 +497,7 @@ function handleEvent(ev) {
       break;
     }
     case "todos": state.current.todos = ev.todos; renderTodos(ev.todos); break;
-    case "usage": renderUsage(ev.usage); break;
+    case "usage": state.current.usage = ev.usage; renderUsage(ev.usage); break;
     case "compacted":
       state.current.summary = ev.summary;
       renderCompacted(ev.summary, ev);
