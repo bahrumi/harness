@@ -68,6 +68,56 @@ def parse_text_tool_calls(content, known):
     return calls, content
 
 
+# ---------------------------------------------------------------- continuação automática
+
+_INTENT_RX = re.compile(
+    r"\b(vou|irei|agora vou|em seguida|a seguir|pr[oó]ximo passo|deixa eu|deixe-me|vamos (agora|l[aá])|"
+    r"let me|i'?ll|i will|now i|next,? i|going to|voy a|ahora voy)\b", re.I)
+
+NUDGES = {
+    "length": ("a resposta foi cortada (limite de tamanho)",
+               "[harness] Your previous reply was cut off because it hit the output length limit. Continue exactly "
+               "where you stopped. If you were writing a big file, split it: write part of it now and add the rest "
+               "with edit_file."),
+    "connection": ("a conexão com o Ollama caiu no meio da resposta",
+                   "[harness] Your previous reply was interrupted (the connection dropped). Continue the task from "
+                   "where you stopped."),
+    "empty": ("o modelo devolveu uma resposta vazia",
+              "[harness] Your last reply was empty. Continue the task: call the next tool you need. If everything is "
+              "done and verified, write the final summary for the user instead."),
+    "intent": ("o modelo anunciou o próximo passo mas não chamou nenhuma ferramenta",
+               "[harness] You described what you will do next but did not call any tool, so nothing happened. If "
+               "there is more to do, call the tool now (do not just describe it). If the task is complete, give the "
+               "final summary."),
+    "todos": ("ainda há itens pendentes na lista de tarefas",
+              "[harness] Your task list still has unfinished items:\n{todos}\nKeep working on them now using the "
+              "tools. If some are no longer needed, update the list with todo_write. When everything is done, give "
+              "the final summary."),
+}
+
+
+def continue_reason(assistant, todos):
+    """Por que vale pedir para o modelo continuar em vez de encerrar (ou None)."""
+    if assistant.get("_cut"):
+        return assistant["_cut"]
+    text = (assistant.get("content") or "").strip()
+    if not text:
+        return "empty"
+    if text.endswith("?"):
+        return None  # o modelo fez uma pergunta ao usuário: parar é o certo
+    if _INTENT_RX.search(text[-400:]) and len(text) < 1500:
+        return "intent"
+    if any(t.get("status") != "completed" for t in todos or []):
+        return "todos"
+    return None
+
+
+def nudge_message(reason, todos):
+    label, text = NUDGES[reason]
+    pending = "\n".join(f"- [{t['status']}] {t['content']}" for t in todos or [] if t.get("status") != "completed")
+    return {"role": "user", "content": text.format(todos=pending), "_auto": label, "_ts": time.time()}
+
+
 # ---------------------------------------------------------------- contexto
 
 def estimate_stored(m):
@@ -346,6 +396,9 @@ class Runner:
             s.emit("todos", todos=todos)
 
         max_steps = int(st.get("max_steps", 100))
+        max_nudges = max(int(st.get("auto_continue", 3)), 0)
+        nudges = 0  # continuações automáticas seguidas sem nenhuma ferramenta chamada
+        used_reasons = set()
         for step in range(1, max_steps + 1):
             if self.stop_event.is_set():
                 break
@@ -374,7 +427,18 @@ class Runner:
             self._add(assistant)
             calls = assistant.get("tool_calls") or []
             if not calls:
+                reason = continue_reason(assistant, s.todos)
+                if reason == "todos" and "todos" in used_reasons:
+                    reason = None  # lista desatualizada: só insistir uma vez por pedido
+                if reason and nudges < max_nudges and not self.stop_event.is_set():
+                    nudges += 1
+                    used_reasons.add(reason)
+                    self._add(nudge_message(reason, s.todos))
+                    continue
+                if reason and max_nudges:
+                    s.emit("error", text=f"o modelo parou: {NUDGES[reason][0]}. Mande \"continue\" para ele seguir.")
                 break
+            nudges = 0
 
             for call in calls:
                 if self.stop_event.is_set():
@@ -418,6 +482,9 @@ class Runner:
         text = "".join(content)
         if not calls and ("<tool_call>" in text or "<function=" in text):
             calls, text = parse_text_tool_calls(text, known_tools)
+        think_text = "".join(thinking)
+        if not calls and ("<tool_call>" in think_text or "<function=" in think_text):
+            calls, _ = parse_text_tool_calls(think_text, known_tools)  # chamada escrita dentro do raciocínio
         if self.stop_event.is_set() and not text and not calls and not thinking:
             s.emit("message", message={"role": "assistant", "content": "", "_discard": True})
             return None
@@ -426,6 +493,11 @@ class Runner:
             msg["_thinking"] = "".join(thinking)
         if calls and not self.stop_event.is_set():
             msg["tool_calls"] = calls
+        if not self.stop_event.is_set() and not calls:
+            if not final:
+                msg["_cut"] = "connection"  # o stream terminou sem o pedaço final
+            elif final.get("done_reason") == "length":
+                msg["_cut"] = "length"
         if final:
             prompt_tokens = final.get("prompt_eval_count", 0)
             out_tokens = final.get("eval_count", 0)

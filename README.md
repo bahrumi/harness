@@ -89,6 +89,21 @@ o seu usuário pode fazer. Use numa pasta de projeto e com git.
 As ferramentas de imagem só aparecem para modelos com `vision`, e as de internet somem quando a internet está
 desligada nas Configurações.
 
+### Quando o modelo para no meio
+
+Modelos locais às vezes encerram a resposta no meio da tarefa. Pela regra do loop, uma resposta sem ferramentas
+significa "terminei". O harness detecta as paradas suspeitas e pede para o modelo continuar:
+
+- a resposta foi **cortada** (limite de tamanho) ou a **conexão com o Ollama caiu** no meio;
+- a resposta veio **vazia**;
+- o modelo **anunciou o próximo passo** ("agora vou…", "let me…") e não chamou nenhuma ferramenta;
+- a **lista de tarefas** ainda tem itens pendentes (só uma vez por pedido).
+
+Cada continuação aparece na conversa ("↻ Continuando automaticamente: motivo"). Se o modelo terminar com uma
+pergunta para você, o harness não insiste. O limite padrão é de 3 continuações seguidas sem nenhuma ferramenta, e
+depois disso aparece um aviso para mandar "continue". Dá para mudar o limite em Configurações (0 desliga). Chamadas de
+ferramenta escritas dentro do raciocínio também são reconhecidas.
+
 ### Memória do projeto (AGENTS.md)
 
 O `AGENTS.md` da pasta de trabalho é a memória do agente nesse projeto. Ele vai no prompt de sistema a cada passo,

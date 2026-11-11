@@ -37,6 +37,7 @@ DEFAULTS = {
     "internet": True,
     "max_image_side": 1568,
     "keep_images": 4,
+    "auto_continue": 3,  # quantas vezes seguidas pedir para o modelo continuar quando ele para no meio
     "auto_compact": True,  # resumir a conversa antes de estourar o contexto
     "compact_at": 75,  # % da janela de contexto que dispara o resumo  # quantas imagens recentes continuam no contexto
     "keep_alive": "30m",
@@ -45,7 +46,7 @@ DEFAULTS = {
 
 _TYPES = {
     "num_ctx": int, "max_steps": int, "command_timeout": int, "max_image_side": int,
-    "keep_images": int, "think": bool, "internet": bool, "auto_compact": bool, "compact_at": int,
+    "keep_images": int, "think": bool, "internet": bool, "auto_compact": bool, "compact_at": int, "auto_continue": int,
 }
 
 

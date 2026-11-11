@@ -57,8 +57,10 @@ class FakeOllama:
                 if step.get("tool_calls"):
                     chunks.append({"message": {"role": "assistant", "content": "", "tool_calls": [
                         {"function": {"name": n, "arguments": a}} for n, a in step["tool_calls"]]}, "done": False})
-                chunks.append({"message": {"role": "assistant", "content": ""}, "done": True,
-                               "prompt_eval_count": 100, "eval_count": 20, "eval_duration": 1_000_000_000})
+                if not step.get("no_done"):  # no_done: simula a conexão caindo antes do fim
+                    chunks.append({"message": {"role": "assistant", "content": ""}, "done": True,
+                                   "done_reason": step.get("done_reason", "stop"),
+                                   "prompt_eval_count": 100, "eval_count": 20, "eval_duration": 1_000_000_000})
                 for c in chunks:
                     self.wfile.write(json.dumps(c).encode() + b"\n")
                     self.wfile.flush()

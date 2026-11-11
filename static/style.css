@@ -234,3 +234,5 @@ button.link { background: none; border: 0; padding: 0 2px; color: var(--accent);
 button.link:hover { background: none; filter: brightness(1.15); }
 #ctx-hint b { color: var(--text); }
 #ctx-hint .warn { color: var(--warn); }
+
+.auto-continue { font-size: 12.5px; color: var(--muted); padding: 2px 0 2px 12px; border-left: 2px solid var(--accent); cursor: help; }

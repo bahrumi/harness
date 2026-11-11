@@ -181,6 +181,14 @@ function imagesHtml(paths, cls = "msg-images") {
 
 function renderMessage(m, index) {
   const box = $("#messages");
+  if (m.role === "user" && m._auto) {
+    const el = document.createElement("div");
+    el.className = "auto-continue";
+    el.title = m.content;
+    el.textContent = `↻ Continuando automaticamente: ${m._auto}`;
+    box.appendChild(el);
+    return;
+  }
   if (m.role === "user") {
     const el = document.createElement("div");
     el.className = "msg user";
