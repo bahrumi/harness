@@ -42,11 +42,17 @@ DEFAULTS = {
     "compact_at": 75,  # % da janela de contexto que dispara o resumo  # quantas imagens recentes continuam no contexto
     "keep_alive": "30m",
     "extra_prompt": "",
+    "think_budget": 2000,  # tokens de raciocínio por passo antes de cortar e refazer sem raciocínio (0 = sem limite)
+    "loop_guard": True,  # não repetir a mesma chamada de ferramenta quando nada mudou
+    "verify_edits": True,  # checar a sintaxe do arquivo depois de cada edição
+    "lean_tools": True,  # esconder ferramentas que não servem no momento
+    "user_name": "",  # usado na saudação da tela inicial
 }
 
 _TYPES = {
     "num_ctx": int, "max_steps": int, "command_timeout": int, "max_image_side": int,
     "keep_images": int, "think": bool, "internet": bool, "auto_compact": bool, "compact_at": int, "auto_continue": int,
+    "think_budget": int, "loop_guard": bool, "verify_edits": bool, "lean_tools": bool,
 }
 
 

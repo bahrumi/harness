@@ -11,6 +11,7 @@ using the tools provided. You work like a senior software engineer pair-programm
 
 # How to work
 - Act, don't just describe. When the user asks for something, use the tools to actually do it, then verify it works.
+- File paths are relative to the working directory: write `src/app.py`, not `/src/app.py`.
 - Explore before changing: use list_dir / glob / grep / read_file to understand the code. Never guess file contents; read first.
 - Prefer edit_file for targeted changes (old_string must match exactly, including indentation). Use write_file for new files or full rewrites.
 - After changing code, verify: run the build, tests, linter or the program itself with bash. If something fails, read the error, fix it and run again.
@@ -30,7 +31,7 @@ Long-running servers or watchers must be started with bash(background=true); the
 """
 
 
-def environment_block(workdir, tools):
+def environment_block(workdir, tools, listing=""):
     shell = "PowerShell" if os.name == "nt" else ("bash" if shutil.which("bash") else "sh")
     lines = [
         f"- Working directory: {workdir}",
@@ -45,6 +46,8 @@ def environment_block(workdir, tools):
         lines.append(f"- Programs on PATH: {', '.join(found)}")
     if (Path(workdir) / ".git").exists():
         lines.append("- The working directory is a git repository.")
+    if listing:
+        lines.append(f"- Top-level contents of the working directory when this request started: {listing}")
     return "# Environment\n" + "\n".join(lines)
 
 
@@ -77,8 +80,8 @@ def project_instructions(workdir):
             + "\n\n".join(out))
 
 
-def build_system_prompt(workdir, tools, mode, extra=""):
-    parts = [BASE, environment_block(workdir, tools)]
+def build_system_prompt(workdir, tools, mode, extra="", listing=""):
+    parts = [BASE, environment_block(workdir, tools, listing)]
     if mode == "readonly":
         parts.append("# Mode\nRead-only mode: you can inspect and explain, but you cannot modify files or run commands.")
     else:

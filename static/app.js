@@ -15,10 +15,45 @@ const state = {
   liveText: { content: "", thinking: "" },
 };
 
-const MODE_NAMES = { readonly: "Leitura", ask: "Perguntar", edits: "Auto-editar", auto: "Automático" };
-const TOOL_ICONS = { bash: "⌘", read_file: "📄", write_file: "✎", edit_file: "✎", list_dir: "🗂", glob: "🔎", grep: "🔎",
-  view_image: "🖼", screenshot: "📸", browser_screenshot: "🌐", web_fetch: "🌐", web_search: "🔍", todo_write: "☑",
-  process_output: "⌘", process_kill: "■", process_list: "⌘" };
+const MODES = [
+  ["readonly", "Leitura", "Só lê arquivos; não edita nem roda comandos"],
+  ["ask", "Perguntar", "Pergunta antes de editar, rodar comandos ou acessar a internet"],
+  ["edits", "Auto-editar", "Edita arquivos da pasta sozinho; pergunta antes de rodar comandos"],
+  ["auto", "Automático", "Faz tudo sozinho (só pergunta em comandos perigosos)"],
+];
+const MODE_NAMES = Object.fromEntries(MODES.map(([id, name]) => [id, name]));
+
+const svg = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const FOLDER = '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>';
+const ICONS = {
+  logo: svg('<path d="M5 7l6 5-6 5M13 17h6"/>'),
+  plus: svg('<path d="M12 5v14M5 12h14"/>'),
+  sliders: svg('<path d="M4 6h8M16 6h4M4 12h2M10 12h10M4 18h10M18 18h2"/><circle cx="14" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="18" r="2"/>'),
+  gear: svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'),
+  folder: svg(FOLDER),
+  "folder-plus": svg(FOLDER + '<path d="M12 10.5v5M9.5 13h5"/>'),
+  menu: svg('<path d="M4 7h16M4 12h16M4 17h16"/>'),
+  chevron: svg('<path d="M7 10l5 5 5-5"/>'),
+  lock: svg('<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>'),
+  arrow: svg('<path d="M5 12h14M13 6l6 6-6 6"/>'),
+  stop: svg('<rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor"/>'),
+  compact: svg('<path d="M12 3v7M9 7l3 3 3-3M12 21v-7M9 17l3-3 3 3M4 12h16"/>'),
+  check: svg('<path d="M4 12l5 5L20 6"/>'),
+  globe: svg('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/>'),
+  terminal: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/>'),
+  file: svg('<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>'),
+  pencil: svg('<path d="M4 20l1-4L16 5l3 3L8 19z"/>'),
+  search: svg('<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>'),
+  image: svg('<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="M21 16l-5-5-8 8"/>'),
+  list: svg('<path d="M9 6h11M9 12h11M9 18h11M4 6h1M4 12h1M4 18h1"/>'),
+};
+const TOOL_ICONS = { bash: "terminal", read_file: "file", write_file: "pencil", edit_file: "pencil", list_dir: "folder",
+  glob: "search", grep: "search", view_image: "image", screenshot: "image", browser_screenshot: "globe",
+  web_fetch: "globe", web_search: "search", todo_write: "list", process_output: "terminal", process_kill: "stop",
+  process_list: "terminal" };
+$$("[data-icon]").forEach((el) => (el.innerHTML = ICONS[el.dataset.icon] || ""));
+
+const baseName = (p) => (p || "").split(/[\\/]/).filter(Boolean).pop() || p || "";
 
 // ------------------------------------------------------------ API
 async function api(path, opts = {}) {
@@ -53,8 +88,39 @@ async function loadState() {
     st.textContent = `Ollama ${state.info.ollama} · ${state.info.models.length} modelo(s) · harness ${state.info.version}`;
     st.title = state.info.settings.ollama_url;
   }
-  fillModelSelect($("#model-select"));
-  setModeButtons(state.info.settings.mode);
+  renderChips();
+  const name = (state.info.settings.user_name || "").trim();
+  $("#greeting").textContent = name ? `Bem-vindo de volta, ${name}. Por onde começamos?` : "Por onde começamos?";
+}
+
+// modelo e modo ficam na própria caixa de mensagem
+function renderChips() {
+  const s = state.info.settings;
+  $("#model-btn .v").textContent = s.model ? s.model.split("/").pop() : "escolher modelo";
+  $("#model-btn").title = `Modelo do Ollama: ${s.model || "nenhum"}`;
+  $("#mode-btn .v").textContent = MODE_NAMES[s.mode] || s.mode;
+}
+
+function openMenu(anchor, items, onPick) {
+  const m = $("#menu");
+  if (!m.classList.contains("hidden") && m._anchor === anchor) { closeMenu(); return; }
+  m._anchor = anchor;
+  m.innerHTML = "";
+  for (const it of items) {
+    const b = document.createElement("button");
+    b.className = it.on ? "on" : "";
+    b.innerHTML = `<span class="l">${esc(it.label)}</span>${it.hint ? `<span class="h">${esc(it.hint)}</span>` : ""}`;
+    b.onclick = () => { closeMenu(); onPick(it.value); };
+    m.appendChild(b);
+  }
+  m.classList.remove("hidden");
+  const r = anchor.getBoundingClientRect();
+  m.style.left = Math.max(8, Math.min(r.left, innerWidth - m.offsetWidth - 8)) + "px";
+  m.style.top = (r.top - m.offsetHeight - 6 > 8 ? r.top - m.offsetHeight - 6 : r.bottom + 6) + "px";
+}
+function closeMenu() {
+  $("#menu").classList.add("hidden");
+  $("#menu")._anchor = null;
 }
 
 function modelLabel(m) {
@@ -77,10 +143,6 @@ function fillModelSelect(sel, value) {
   sel.value = cur || "";
 }
 
-function setModeButtons(mode) {
-  $$("#mode-switch button").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode));
-}
-
 async function saveSettings(changes) {
   const r = await api("/api/settings", { body: changes });
   state.info.settings = r.settings;
@@ -93,15 +155,38 @@ async function loadSessions() {
   renderSessionList();
 }
 
+function ago(ts) {
+  const s = Math.max(0, Date.now() / 1000 - ts);
+  if (s < 60) return "agora";
+  if (s < 3600) return Math.floor(s / 60) + "min";
+  if (s < 86400) return Math.floor(s / 3600) + "h";
+  if (s < 86400 * 30) return Math.floor(s / 86400) + "d";
+  return Math.floor(s / 86400 / 30) + "mes";
+}
+
+// as conversas ficam agrupadas pela pasta de trabalho (o "projeto")
 function renderSessionList() {
   const list = $("#session-list");
   list.innerHTML = "";
-  for (const s of state.sessions) {
+  let dir = null;
+  const groups = new Map();
+  for (const s of state.sessions) groups.set(s.workdir, [...(groups.get(s.workdir) || []), s]);
+  for (const s of [...groups.values()].flat()) {
+    if (s.workdir !== dir) {
+      dir = s.workdir;
+      const head = document.createElement("div");
+      head.className = "proj";
+      head.title = dir;
+      head.innerHTML = `${ICONS.folder}<span class="n">${esc(baseName(dir))}</span><button class="icon add" title="Nova conversa nesta pasta">${ICONS.plus}</button>`;
+      const where = dir;
+      $(".add", head).onclick = () => newSession(where);
+      list.appendChild(head);
+    }
     const el = document.createElement("div");
     el.className = "sess" + (state.current && s.id === state.current.id ? " active" : "");
-    const folder = (s.workdir || "").split(/[\\/]/).filter(Boolean).pop() || s.workdir;
-    el.innerHTML = `${s.running ? '<span class="dot"></span>' : ""}<div class="meta"><div class="t">${esc(s.title || "Nova conversa")}</div>
-      <div class="d">${esc(folder || "")}</div></div><button class="del" title="Apagar">✕</button>`;
+    el.title = s.title || "";
+    el.innerHTML = `${s.running ? '<span class="dot"></span>' : ""}<span class="t">${esc(s.title || "Nova conversa")}</span>
+      <span class="when">${ago(s.updated)}</span><button class="del" title="Apagar">✕</button>`;
     el.onclick = () => openSession(s.id);
     $(".del", el).onclick = async (e) => {
       e.stopPropagation();
@@ -116,6 +201,8 @@ function renderSessionList() {
 }
 
 async function newSession(workdir) {
+  const cur = state.current;
+  if (cur && !cur.messages.length && (!workdir || workdir === cur.workdir)) { $("#input").focus(); return; }  // já há uma vazia aberta
   const s = await api("/api/sessions", { body: workdir ? { workdir } : {} });
   await loadSessions();
   await openSession(s.id);
@@ -143,8 +230,7 @@ function renderSnapshot(snap) {
   state.live = null;
   $("#messages").innerHTML = "";
   $("#session-title").textContent = s.title || "Nova conversa";
-  $("#workdir-chip span").textContent = s.workdir || "";
-  $("#workdir-chip").title = `Pasta de trabalho: ${s.workdir}\nClique para trocar`;
+  renderWorkdir();
   s.messages.forEach((m, i) => {
     if (s.summary && i === s.summary.at) renderCompacted(s.summary);
     renderMessage(m, i);
@@ -166,8 +252,16 @@ function renderSnapshot(snap) {
   scrollBottom(true);
 }
 
+function renderWorkdir() {
+  const dir = state.current ? state.current.workdir : "";
+  $("#workdir-chip .v").textContent = baseName(dir);
+  $("#workdir-chip").title = `Pasta de trabalho: ${dir}\nClique para trocar`;
+}
+
 function updateEmpty() {
-  $("#empty").classList.toggle("hidden", !!(state.current && state.current.messages.length) || !!state.live);
+  const empty = !(state.current && state.current.messages.length) && !state.live;
+  $("#empty").classList.toggle("hidden", !empty);
+  $("#main").classList.toggle("is-empty", empty);
 }
 
 function imgUrl(path) {
@@ -279,7 +373,7 @@ function toolCard(call) {
   const el = document.createElement("div");
   el.className = "tool running";
   el.dataset.callId = call.id;
-  el.innerHTML = `<div class="tool-head"><span>${TOOL_ICONS[name] || "•"}</span><span class="tool-name">${esc(name)}</span>
+  el.innerHTML = `<div class="tool-head">${ICONS[TOOL_ICONS[name]] || ICONS.terminal}<span class="tool-name">${esc(name)}</span>
     <span class="tool-sum">${esc(summarize(name, args))}</span><span class="tool-state">na fila</span></div>
     <div class="tool-body">${argsHtml(name, args)}<pre class="out hidden"></pre></div>`;
   $(".tool-head", el).onclick = () => el.classList.toggle("open");
@@ -317,10 +411,12 @@ function fillToolResult(m) {
     if (!m._error) out.classList.add("hidden");
     $(".tool-sum", el).insertAdjacentText("beforeend", diffStat(m._diff));
   }
-  if (!m._diff || m._error) {
+  const broken = !m._error && /ERRO DE SINTAXE/.test(m.content);  // a edição entrou, mas o arquivo ficou inválido
+  if (!m._diff || m._error || broken) {
     out.classList.remove("hidden");
     out.textContent = m.content;
   }
+  if (broken) { setCardState(el, "err", "erro de sintaxe"); el.classList.add("open"); }
   if (m._images && m._images.length) {
     body.insertAdjacentHTML("beforeend", imagesHtml(m._images, "tool-images"));
     el.classList.add("open");
@@ -518,7 +614,7 @@ function handleEvent(ev) {
     case "session":
       Object.assign(state.current, ev.session);
       $("#session-title").textContent = state.current.title;
-      $("#workdir-chip span").textContent = state.current.workdir;
+      renderWorkdir();
       loadSessions();
       break;
     case "error": notice(ev.text, ev.text === "interrompido."); break;
@@ -623,13 +719,13 @@ async function browse(path) {
     list.innerHTML = "";
     if (r.parent) {
       const up = document.createElement("div");
-      up.textContent = "⬆ ..";
+      up.textContent = "..";
       up.onclick = () => browse(r.parent);
       list.appendChild(up);
     }
     for (const d of r.dirs) {
       const el = document.createElement("div");
-      el.textContent = "📁 " + d;
+      el.textContent = d + "/";
       el.onclick = () => browse(r.path.replace(/[\\/]+$/, "") + (r.path.includes("\\") ? "\\" : "/") + d);
       list.appendChild(el);
     }
@@ -722,7 +818,8 @@ $$("[data-pick]").forEach((b) => (b.onclick = () => {
 // ------------------------------------------------------------ ligações
 $("#send").onclick = () => send();
 $("#stop").onclick = () => state.current && api(`/api/sessions/${state.current.id}/stop`, { body: {} }).catch((e) => toast(e.message));
-$("#new-session").onclick = () => newSession();
+$("#new-session").onclick = () => newSession(state.current && state.current.workdir);
+$("#new-project").onclick = () => pickFolder(state.current && state.current.workdir, (p) => newSession(p).catch((e) => toast(e.message)));
 $("#compact-btn").onclick = compactNow;
 $("#open-settings").onclick = openSettings;
 $("#toggle-sidebar").onclick = () => $("#sidebar").classList.toggle("show");
@@ -747,16 +844,30 @@ document.addEventListener("dragover", (e) => { e.preventDefault(); box.classList
 document.addEventListener("dragleave", (e) => { if (!e.relatedTarget) box.classList.remove("drag"); });
 document.addEventListener("drop", (e) => { e.preventDefault(); box.classList.remove("drag"); addFiles(e.dataTransfer.files); });
 
-$("#model-select").onchange = async (e) => {
-  try { await saveSettings({ model: e.target.value }); toast(`Modelo: ${e.target.value}`); } catch (err) { toast(err.message); }
+$("#model-btn").onclick = (e) => {
+  const models = state.info.models || [];
+  if (!models.length) { toast("Nenhum modelo instalado no Ollama. Rode: ollama pull <modelo>"); return; }
+  const hint = (m) => {
+    const caps = m.capabilities || [];
+    return [m.parameter_size, m.context_length && `${Math.round(m.context_length / 1024)}k de contexto`,
+      caps.includes("vision") && "visão", caps.includes("thinking") && "raciocínio",
+      m.capabilities && !caps.includes("tools") && "sem tools"].filter(Boolean).join(" · ");
+  };
+  openMenu(e.currentTarget, models.map((m) => ({ value: m.name, label: m.name, hint: hint(m), on: m.name === state.info.settings.model })),
+    async (model) => {
+      try { await saveSettings({ model }); renderChips(); toast(`Modelo: ${model}`); } catch (err) { toast(err.message); }
+    });
 };
-$$("#mode-switch button").forEach((b) => (b.onclick = async () => {
-  try {
-    await saveSettings({ mode: b.dataset.mode });
-    setModeButtons(b.dataset.mode);
-    toast(`Modo: ${MODE_NAMES[b.dataset.mode]}` + (state.running ? " (vale a partir da próxima ação)" : ""));
-  } catch (err) { toast(err.message); }
-}));
+$("#mode-btn").onclick = (e) => {
+  openMenu(e.currentTarget, MODES.map(([value, label, hint]) => ({ value, label, hint, on: value === state.info.settings.mode })),
+    async (mode) => {
+      try {
+        await saveSettings({ mode });
+        renderChips();
+        toast(`Modo: ${MODE_NAMES[mode]}` + (state.running ? " (vale a partir da próxima ação)" : ""));
+      } catch (err) { toast(err.message); }
+    });
+};
 $("#workdir-chip").onclick = () => {
   if (!state.current) return;
   pickFolder(state.current.workdir, async (p) => {
@@ -779,6 +890,7 @@ $("#session-title").ondblclick = (e) => {
   el.onkeydown = (k) => { if (k.key === "Enter") { k.preventDefault(); el.blur(); } };
 };
 document.addEventListener("click", (e) => {
+  if (!e.target.closest("#menu, #model-btn, #mode-btn")) closeMenu();
   const img = e.target.closest(".msg-images img, .tool-images img, .md img");
   if (img) { $("#lightbox img").src = img.src; $("#lightbox").classList.remove("hidden"); return; }
   if (e.target.closest("#lightbox")) { $("#lightbox").classList.add("hidden"); return; }
@@ -790,7 +902,7 @@ document.addEventListener("click", (e) => {
 });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
-    $$(".modal, #lightbox").forEach((m) => m.classList.add("hidden"));
+    $$(".modal, #lightbox, #menu").forEach((m) => m.classList.add("hidden"));
     if (state.running && document.activeElement === input) $("#stop").click();
   }
 });

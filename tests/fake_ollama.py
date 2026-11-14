@@ -61,9 +61,12 @@ class FakeOllama:
                     chunks.append({"message": {"role": "assistant", "content": ""}, "done": True,
                                    "done_reason": step.get("done_reason", "stop"),
                                    "prompt_eval_count": 100, "eval_count": 20, "eval_duration": 1_000_000_000})
-                for c in chunks:
-                    self.wfile.write(json.dumps(c).encode() + b"\n")
-                    self.wfile.flush()
+                try:
+                    for c in chunks:
+                        self.wfile.write(json.dumps(c).encode() + b"\n")
+                        self.wfile.flush()
+                except OSError:
+                    pass  # o harness fechou a conexão no meio (ex.: cortou um raciocínio sem fim)
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"

@@ -68,6 +68,11 @@ def resolve_path(ctx, p):
     path = Path(os.path.expandvars(str(p))).expanduser()
     if not path.is_absolute():
         path = ctx.workdir / path
+    elif not path.exists() and len(path.parts) > 1:
+        # modelo pequeno às vezes trata a pasta de trabalho como raiz: "/src/a.py" querendo dizer "src/a.py"
+        rel = Path(*path.parts[1:])
+        if len(path.parts) == 2 or not Path(*path.parts[:2]).exists() or (ctx.workdir / rel).exists():
+            path = ctx.workdir / rel
     return path.resolve()
 
 
@@ -887,10 +892,13 @@ TOOLS = [
 TOOLS_BY_NAME = {t.name: t for t in TOOLS}
 
 
-def available_tools(vision, internet, mode):
+def available_tools(vision, internet, mode, background=True):
+    """background=False esconde as ferramentas de processo (enquanto não há processo em segundo plano)."""
     has_pw = playwright_available()
     out = []
     for t in TOOLS:
+        if not background and t.name.startswith("process_"):
+            continue
         if "vision" in t.needs and not vision:
             continue
         if "internet" in t.needs and not internet:

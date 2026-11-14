@@ -9,6 +9,7 @@ import uuid
 from pathlib import Path
 
 from . import compact as C
+from . import small as S
 from . import tools as T
 from .ollama import Ollama, OllamaError
 from .prompt import build_system_prompt
@@ -45,12 +46,13 @@ def parse_text_tool_calls(content, known):
                 args = json.loads(args)
             except ValueError:
                 args = {}
-        if name in known:
+        name = S.fix_name(name, known)
+        if name:
             calls.append({"id": new_id(), "function": {"name": name, "arguments": args or {}}})
     if not calls:
         for m in _FUNC_RX.finditer(content):
-            name = m.group(1)
-            if name not in known:
+            name = S.fix_name(m.group(1), known)
+            if not name:
                 continue
             args = {}
             for pm in _PARAM_RX.finditer(m.group(2)):
@@ -61,6 +63,12 @@ def parse_text_tool_calls(content, known):
                     pass
                 args[pm.group(1)] = val
             calls.append({"id": new_id(), "function": {"name": name, "arguments": args}})
+    if not calls:  # a resposta inteira é só o JSON da chamada (às vezes dentro de uma cerca de código)
+        obj = S.loose_json(content) if content.lstrip().startswith(("{", "```")) else None
+        if isinstance(obj, dict) and isinstance(obj.get("arguments", obj.get("parameters")), dict):
+            name = S.fix_name(obj.get("name"), known)
+            if name:
+                return [{"id": new_id(), "function": {"name": name, "arguments": obj.get("arguments", obj.get("parameters"))}}], ""
     if calls:
         content = _TOOL_CALL_RX.sub("", content)
         content = re.sub(r"<tool_call>\s*<function=.*?</function>\s*</tool_call>", "", content, flags=re.S)
@@ -89,6 +97,9 @@ NUDGES = {
                "[harness] You described what you will do next but did not call any tool, so nothing happened. If "
                "there is more to do, call the tool now (do not just describe it). If the task is complete, give the "
                "final summary."),
+    "loop": ("o modelo ficou repetindo o mesmo texto",
+             "[harness] Your previous reply got stuck repeating the same text, so it was cut. Do not repeat it. "
+             "Take the next concrete action with a tool, or give a short final answer."),
     "todos": ("ainda há itens pendentes na lista de tarefas",
               "[harness] Your task list still has unfinished items:\n{todos}\nKeep working on them now using the "
               "tools. If some are no longer needed, update the list with todo_write. When everything is done, give "
@@ -160,6 +171,7 @@ def build_messages(session, system_prompt, settings, vision, trim=True):
             dropped += 1
         return out, dropped
 
+    stale = S.stale_reads(stored, start)
     msgs = []
     pending_imgs, pending_names = [], []
 
@@ -195,7 +207,11 @@ def build_messages(session, system_prompt, settings, vision, trim=True):
                 msg["tool_calls"] = [{"function": c["function"]} for c in m["tool_calls"]]
             msgs.append(msg)
         elif role == "tool":
-            msgs.append({"role": "tool", "tool_name": m.get("tool_name", ""), "content": m.get("content", "")})
+            content = m.get("content", "")
+            if i in stale:
+                content = ("[old read_file result removed from context: this file was read again or rewritten "
+                           "later; use the newer result]")
+            msgs.append({"role": "tool", "tool_name": m.get("tool_name", ""), "content": content})
             imgs, dropped = load(i, m.get("_images") or [])
             pending_imgs.extend(imgs)
             pending_names.extend(Path(p).name for p in m.get("_images") or [])
@@ -257,6 +273,8 @@ class Runner:
         self.thread = None
         self.ratio = 1.0  # calibra a estimativa de tokens com a contagem real do Ollama
         self._compact_requested = False  # botão Compactar apertado durante a tarefa
+        self.guard = S.LoopGuard() if self.settings.get("loop_guard", True) else None
+        self.recent_files = []  # arquivos lidos/escritos neste pedido (para completar edit_file sem path)
 
     # ---- controle
     def start(self, user_message):
@@ -380,7 +398,6 @@ class Runner:
     def _run(self, user_message):
         s, st = self.session, self.settings
         client, model, caps, vision, workdir, tools, system_prompt = self._prepare()
-        tool_map = {t.name: t for t in tools}
         if caps is not None and "tools" not in caps:
             s.emit("error", text=f"aviso: o Ollama diz que '{model}' não suporta tools; o agente pode não funcionar.")
         if user_message.get("_images") and not vision:
@@ -395,6 +412,8 @@ class Runner:
             s.todos = todos
             s.emit("todos", todos=todos)
 
+        # tirada uma vez por pedido: se mudasse a cada passo, o Ollama reprocessaria o contexto inteiro
+        listing = S.workdir_listing(workdir)
         max_steps = int(st.get("max_steps", 100))
         max_nudges = max(int(st.get("auto_continue", 3)), 0)
         nudges = 0  # continuações automáticas seguidas sem nenhuma ferramenta chamada
@@ -402,8 +421,13 @@ class Runner:
         for step in range(1, max_steps + 1):
             if self.stop_event.is_set():
                 break
+            # menos ferramentas = menos erro em modelo pequeno: as de processo só aparecem quando há processo
+            background = not st.get("lean_tools", True) or bool(self.processes and self.processes.keys())
+            tools = T.available_tools(vision, st.get("internet", True), st["mode"], background)
+            tool_map = {t.name: t for t in tools}
             # refeito a cada passo: pega mudanças no AGENTS.md (memória do projeto)
-            system_prompt = build_system_prompt(str(workdir), tools, self.settings_obj["mode"], st.get("extra_prompt", ""))
+            system_prompt = build_system_prompt(str(workdir), tools, self.settings_obj["mode"],
+                                                st.get("extra_prompt", ""), listing)
             force, self._compact_requested = self._compact_requested, False
             self._maybe_compact(client, model, caps, system_prompt, vision, force=force)
             if self.stop_event.is_set():
@@ -418,7 +442,12 @@ class Runner:
             if caps is not None and "thinking" in caps:
                 payload["think"] = bool(st.get("think", True))
 
-            assistant = self._stream(client, payload, set(tool_map))
+            think_limit = int(max(int(st.get("think_budget", 2000) or 0), 0) * CHARS_PER_TOKEN)
+            assistant = self._stream(client, payload, tool_map, think_limit)
+            if assistant and assistant.get("_think_cut"):
+                # modelo pequeno às vezes fica preso raciocinando: refaz o passo sem raciocínio para ele agir
+                s.emit("status", running=True, text=f"passo {step}: raciocínio longo demais, respondendo direto…")
+                assistant = self._stream(client, dict(payload, think=False), tool_map)
             if assistant is None:  # interrompido antes de qualquer coisa
                 break
             real = (assistant.get("_usage") or {}).get("prompt_tokens") or 0
@@ -451,23 +480,38 @@ class Runner:
         if self.stop_event.is_set():
             s.emit("error", text="interrompido.")
 
-    def _stream(self, client, payload, known_tools):
+    def _stream(self, client, payload, tool_map, think_limit=0):
+        """Uma resposta do modelo. think_limit (caracteres) corta o raciocínio que não termina: nesse caso
+        devolve {"_think_cut": True} para o passo ser refeito sem raciocínio."""
         s = self.session
         s.emit("assistant_start")
         content, thinking, calls = [], [], []
         final = {}
         started = time.time()
         first_token = None
-        for chunk in client.chat_stream(payload, self.stop_event):
+        think_chars = unchecked = 0
+        think_cut = looping = False
+        stream = client.chat_stream(payload, self.stop_event)
+        for chunk in stream:
             msg = chunk.get("message") or {}
             if msg.get("thinking"):
                 thinking.append(msg["thinking"])
                 s.emit("delta", field="thinking", text=msg["thinking"])
                 first_token = first_token or time.time()
+                think_chars += len(msg["thinking"])
+                if think_limit and think_chars > think_limit and not content and not calls:
+                    think_cut = True
+                    break
             if msg.get("content"):
                 content.append(msg["content"])
                 s.emit("delta", field="content", text=msg["content"])
                 first_token = first_token or time.time()
+                unchecked += len(msg["content"])
+                if unchecked >= 400:
+                    unchecked = 0
+                    if S.is_repeating("".join(content)):
+                        looping = True
+                        break
             for c in msg.get("tool_calls") or []:
                 fn = c.get("function") or {}
                 args = fn.get("arguments") or {}
@@ -479,12 +523,20 @@ class Runner:
                 calls.append({"id": c.get("id") or new_id(), "function": {"name": fn.get("name", ""), "arguments": args}})
             if chunk.get("done"):
                 final = chunk
+        stream.close()
+        if think_cut and not self.stop_event.is_set():
+            s.emit("message", message={"role": "assistant", "content": "", "_discard": True})
+            return {"_think_cut": True}
         text = "".join(content)
-        if not calls and ("<tool_call>" in text or "<function=" in text):
-            calls, text = parse_text_tool_calls(text, known_tools)
+        if looping:
+            text = text[:text.find(text[-60:]) + 60] + " […]"
+        if not calls and ("<tool_call>" in text or "<function=" in text or text.lstrip().startswith(("{", "```"))):
+            calls, text = parse_text_tool_calls(text, tool_map)
         think_text = "".join(thinking)
         if not calls and ("<tool_call>" in think_text or "<function=" in think_text):
-            calls, _ = parse_text_tool_calls(think_text, known_tools)  # chamada escrita dentro do raciocínio
+            calls, _ = parse_text_tool_calls(think_text, tool_map)  # chamada escrita dentro do raciocínio
+        for c in calls:
+            S.repair_call(c, tool_map)  # nome ou argumentos quase certos: conserta em vez de devolver erro
         if self.stop_event.is_set() and not text and not calls and not thinking:
             s.emit("message", message={"role": "assistant", "content": "", "_discard": True})
             return None
@@ -494,7 +546,9 @@ class Runner:
         if calls and not self.stop_event.is_set():
             msg["tool_calls"] = calls
         if not self.stop_event.is_set() and not calls:
-            if not final:
+            if looping:
+                msg["_cut"] = "loop"
+            elif not final:
                 msg["_cut"] = "connection"  # o stream terminou sem o pedaço final
             elif final.get("done_reason") == "length":
                 msg["_cut"] = "length"
@@ -531,6 +585,12 @@ class Runner:
         if not isinstance(args, dict) or "_raw" in args:
             return self._tool_msg(call, "Erro: os argumentos precisam ser um objeto JSON válido.", error=True)
 
+        if name == "edit_file":
+            S.infer_edit_path(args, self.recent_files)
+        blocked = S.missing_args(args, tool.schema) or (self.guard.check(name, args) if self.guard else None)
+        if blocked:
+            return self._tool_msg(call, blocked, error=True)
+
         decision = T.needs_approval(tool, args, self.settings_obj["mode"], workdir, s.always_allowed)
         if decision == "deny":
             return self._tool_msg(call, f"Negado: o modo somente-leitura não permite '{name}'.", error=True)
@@ -552,11 +612,24 @@ class Runner:
         try:
             res = tool.run(ctx, args)
         except T.ToolError as e:
-            return self._tool_msg(call, f"Erro: {e}", error=True)
+            res = T.ToolResult(f"Erro: {e}", error=True)
         except Exception as e:
             traceback.print_exc()
-            return self._tool_msg(call, f"Erro inesperado em {name}: {type(e).__name__}: {e}", error=True)
-        return self._tool_msg(call, res.text, error=res.error, images=res.images, diff=res.diff)
+            res = T.ToolResult(f"Erro inesperado em {name}: {type(e).__name__}: {e}", error=True)
+        text = res.text
+        if name in ("read_file", "write_file", "edit_file") and not res.error:
+            path = str(T.resolve_path(ctx, args.get("path")))
+            self.recent_files = [p for p in self.recent_files if p != path][-9:] + [path]
+        if tool.kind == "edit" and not res.error and self.settings.get("verify_edits", True):
+            text += S.syntax_check(T.resolve_path(ctx, args.get("path")))
+        # um resultado sozinho não pode tomar a janela inteira (o que mais pesa em contexto pequeno)
+        cap = max(4000, int(int(self.settings.get("num_ctx", 32768)) * 0.25 * CHARS_PER_TOKEN))
+        if len(text) > cap:
+            text = T.clip(text, cap) + ("\n[saída cortada para caber no contexto; use offset/limit, grep ou um "
+                                        "comando mais específico para ver o resto]")
+        if self.guard:
+            text += self.guard.record(name, args, text, res.error)
+        return self._tool_msg(call, text, error=res.error, images=res.images, diff=res.diff)
 
     def _ask(self, call, tool, args, workdir):
         s = self.session

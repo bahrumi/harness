@@ -4,65 +4,65 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Harness</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23e8a23a'/><path d='M9 10l6 6-6 6M17 22h7' stroke='%23181512' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='9' fill='%23101012'/><path d='M9 11l6 5-6 5M17 21h7' stroke='%235b8def' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
 <div id="app">
   <aside id="sidebar">
-    <div class="brand"><span class="logo">&gt;_</span> Harness</div>
-    <button id="new-session" class="primary wide">+ Nova conversa</button>
+    <div class="brand"><span class="mark" data-icon="logo"></span>Harness</div>
+    <button id="new-session" class="new-conv"><span data-icon="plus"></span>Nova conversa</button>
+    <div class="side-label">Projetos
+      <button id="new-project" class="icon" title="Nova conversa em outra pasta"><span data-icon="folder-plus"></span></button>
+    </div>
     <div id="session-list"></div>
     <div class="side-foot">
       <div id="ollama-status" class="ollama-status">…</div>
-      <button id="open-settings" class="ghost wide">⚙ Configurações</button>
+      <button id="open-settings" class="side-item"><span data-icon="gear"></span>Configurações</button>
     </div>
   </aside>
 
   <main id="main">
     <header id="topbar">
-      <button id="toggle-sidebar" class="icon" title="Conversas">☰</button>
-      <div class="title-wrap">
-        <div id="session-title" title="Clique duas vezes para renomear">Harness</div>
-        <button id="workdir-chip" class="chip" title="Pasta de trabalho do agente">📁 <span></span></button>
-      </div>
-      <div class="top-controls">
-        <button id="compact-btn" class="ghost" title="Compactar: resume a parte antiga da conversa para liberar contexto (também: digite /compact)">⇣ Compactar</button>
-        <select id="model-select" title="Modelo do Ollama"></select>
-        <div id="mode-switch" class="segmented" title="Quanto o agente pode fazer sem perguntar">
-          <button data-mode="readonly" title="Só lê arquivos; não edita nem roda comandos">Leitura</button>
-          <button data-mode="ask" title="Pergunta antes de editar, rodar comandos ou acessar a internet">Perguntar</button>
-          <button data-mode="edits" title="Edita arquivos da pasta sozinho; pergunta antes de rodar comandos">Auto-editar</button>
-          <button data-mode="auto" title="Faz tudo sozinho (só pergunta em comandos perigosos)">Automático</button>
-        </div>
-      </div>
+      <button id="toggle-sidebar" class="icon" title="Conversas"><span data-icon="menu"></span></button>
+      <div id="session-title" title="Clique duas vezes para renomear">Harness</div>
     </header>
 
     <section id="messages-wrap">
       <div id="messages"></div>
       <div id="empty" class="empty hidden">
-        <div class="empty-logo">&gt;_</div>
-        <h2>O que vamos construir?</h2>
-        <p>O agente trabalha na pasta mostrada no topo: lê e edita arquivos, roda comandos, tira prints e vê imagens.</p>
-        <div class="suggestions">
-          <button>Explique a estrutura deste projeto</button>
-          <button>Crie um app web simples de tarefas em HTML/JS e abra para conferir</button>
-          <button>Rode os testes e corrija o que falhar</button>
-          <button>Tire um print da minha tela e descreva o que vê</button>
-        </div>
+        <div class="empty-logo" data-icon="logo"></div>
+        <h1 id="greeting">Por onde começamos?</h1>
       </div>
     </section>
 
     <footer id="composer">
+      <div class="suggestions">
+        <button><span data-icon="folder"></span>Explique a estrutura deste projeto</button>
+        <button><span data-icon="check"></span>Rode os testes e corrija o que falhar</button>
+        <button><span data-icon="globe"></span>Crie um app web simples de tarefas em HTML/JS e abra para conferir</button>
+      </div>
       <aside id="todos" class="hidden"><div class="todos-head">Tarefas</div><ul></ul></aside>
-      <div id="status-line"><span id="status-text"></span><span id="usage"></span></div>
-      <div id="attachments"></div>
+      <div id="status-line"><span id="status-text"></span></div>
       <div class="composer-box">
-        <button id="attach" class="icon" title="Anexar imagem">📎</button>
+        <div class="composer-top">
+          <button id="workdir-chip" class="pill" title="Pasta de trabalho do agente"><span data-icon="folder"></span><span class="v"></span><span data-icon="chevron"></span></button>
+        </div>
+        <div class="composer-inner">
+        <div id="attachments"></div>
         <input id="file-input" type="file" accept="image/*" multiple hidden>
-        <textarea id="input" rows="1" placeholder="Peça algo ao agente… (Enter envia, Shift+Enter quebra linha, cole ou arraste imagens, /compact compacta)"></textarea>
-        <button id="send" class="primary">Enviar</button>
-        <button id="stop" class="danger hidden">Parar</button>
+        <textarea id="input" rows="1" placeholder="Peça algo ao agente…" title="Enter envia · Shift+Enter quebra linha · cole ou arraste imagens · /compact compacta a conversa"></textarea>
+        <div class="composer-bottom">
+          <button id="attach" class="icon" title="Anexar imagem"><span data-icon="plus"></span></button>
+          <button id="model-btn" class="pill" title="Modelo do Ollama"><span class="v"></span><span data-icon="chevron"></span></button>
+          <span class="grow"></span>
+          <span id="usage"></span>
+          <button id="compact-btn" class="icon" title="Compactar: resume a parte antiga da conversa para liberar contexto (também: digite /compact)"><span data-icon="compact"></span></button>
+          <button id="mode-btn" class="pill" title="Quanto o agente pode fazer sem perguntar"><span data-icon="lock"></span><span class="v"></span><span data-icon="chevron"></span></button>
+          <button id="send" class="round" title="Enviar (Enter)"><span data-icon="arrow"></span></button>
+          <button id="stop" class="round hidden" title="Parar (Esc)"><span data-icon="stop"></span></button>
+        </div>
+        </div>
       </div>
     </footer>
   </main>
@@ -74,7 +74,7 @@
     <form id="settings-form" class="modal-body grid">
       <label>URL do Ollama<input name="ollama_url"></label>
       <label>Modelo<select name="model"></select></label>
-      <label>Pasta de trabalho padrão (novas conversas)
+      <label class="full">Pasta de trabalho padrão (novas conversas)
         <div class="row"><input name="workdir"><button type="button" class="ghost" data-pick="workdir">Escolher…</button></div></label>
       <label>Janela de contexto (num_ctx, tokens)<input name="num_ctx" type="number" min="2048" step="1024">
         <small id="ctx-hint"></small></label>
@@ -84,11 +84,22 @@
       <label>Imagens recentes mantidas no contexto<input name="keep_images" type="number" min="0" max="20"></label>
       <label>Lado máximo das imagens (px)<input name="max_image_side" type="number" min="256" step="64"></label>
       <label>Manter modelo carregado (keep_alive)<input name="keep_alive" placeholder="30m, 1h, -1"></label>
+      <label>Seu nome (aparece na tela inicial)<input name="user_name" placeholder="opcional"></label>
+      <label class="check"><input type="checkbox" name="internet"> Acesso à internet (busca, páginas, imagens da web)</label>
       <label class="check"><input type="checkbox" name="think"> Raciocínio (thinking) quando o modelo suporta</label>
-      <label>Continuar sozinho quando o modelo para no meio (vezes seguidas, 0 = nunca)<input name="auto_continue" type="number" min="0" max="10"></label>
+
+      <h4 class="full">Compactação e continuidade</h4>
       <label class="check"><input type="checkbox" name="auto_compact"> Resumir a conversa automaticamente antes de encher o contexto</label>
       <label>Resumir quando o contexto passar de (%)<input name="compact_at" type="number" min="30" max="95" step="5"></label>
-      <label class="check"><input type="checkbox" name="internet"> Acesso à internet (busca, páginas, imagens da web)</label>
+      <label class="full">Continuar sozinho quando o modelo para no meio (vezes seguidas, 0 = nunca)<input name="auto_continue" type="number" min="0" max="10"></label>
+
+      <h4 class="full">Ajudas para modelos pequenos</h4>
+      <label>Limite de raciocínio por passo (tokens, 0 = sem limite)<input name="think_budget" type="number" min="0" step="250">
+        <small>Passou disso sem agir, o passo é refeito sem raciocínio.</small></label>
+      <label class="check"><input type="checkbox" name="loop_guard"> Não repetir a mesma chamada de ferramenta quando nada mudou</label>
+      <label class="check"><input type="checkbox" name="verify_edits"> Checar a sintaxe do arquivo depois de cada edição</label>
+      <label class="check"><input type="checkbox" name="lean_tools"> Esconder ferramentas que não servem no momento</label>
+
       <label class="full">Instruções extras (vão para o prompt de sistema)
         <textarea name="extra_prompt" rows="4" placeholder="Ex.: Use TypeScript. Prefira pnpm. Escreva commits em português."></textarea></label>
       <div class="full info" id="settings-info"></div>
@@ -110,6 +121,7 @@
   </div>
 </div>
 
+<div id="menu" class="menu hidden"></div>
 <div id="lightbox" class="hidden"><img alt=""></div>
 <div id="toast" class="hidden"></div>
 
