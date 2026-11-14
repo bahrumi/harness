@@ -592,23 +592,8 @@ def t_view_image(ctx, a):
     return ToolResult(f"imagem carregada ({src}); ela está anexada logo abaixo para você ver.", images=[saved])
 
 
-def _grab_screen():
-    try:
-        import mss
-        import mss.tools
-        with mss.mss() as sct:
-            shot = sct.grab(sct.monitors[0])
-            return mss.tools.to_png(shot.rgb, shot.size)
-    except Exception:
-        pass
-    try:
-        from PIL import ImageGrab
-        img = ImageGrab.grab(all_screens=True)
-        buf = io.BytesIO()
-        img.save(buf, "PNG")
-        return buf.getvalue()
-    except Exception:
-        pass
+def _grab_with_command():
+    """Captura com um programa do sistema; None se nenhum funcionar."""
     import tempfile
     tmp = Path(tempfile.gettempdir()) / f"harness_shot_{uuid.uuid4().hex}.png"
     candidates = []
@@ -637,8 +622,41 @@ def _grab_screen():
             data = tmp.read_bytes()
             tmp.unlink()
             return data
+    return None
+
+
+def _grab_with_library():
+    """Captura com mss ou Pillow; None se nenhum funcionar."""
+    try:
+        import mss
+        import mss.tools
+        with mss.mss() as sct:
+            shot = sct.grab(sct.monitors[0])
+            return mss.tools.to_png(shot.rgb, shot.size)
+    except Exception:
+        pass
+    try:
+        from PIL import ImageGrab
+        img = ImageGrab.grab(all_screens=True)
+        buf = io.BytesIO()
+        img.save(buf, "PNG")
+        return buf.getvalue()
+    except Exception:
+        return None
+
+
+def _grab_screen():
+    # No Wayland, mss e Pillow leem a tela do X (Xwayland) e devolvem uma imagem toda preta:
+    # ali só os programas nativos (grim etc.) enxergam a tela de verdade.
+    wayland = platform.system() == "Linux" and bool(os.environ.get("WAYLAND_DISPLAY"))
+    grabbers = (_grab_with_command, _grab_with_library) if wayland else (_grab_with_library, _grab_with_command)
+    for grab in grabbers:
+        data = grab()
+        if data:
+            return data
     raise ToolError("não consegui tirar print. Instale as dependências opcionais (pip install mss Pillow) "
-                    "ou uma ferramenta de captura (grim, gnome-screenshot, scrot). Sem tela gráfica não há o que capturar.")
+                    "ou uma ferramenta de captura (no Wayland: grim; no X11: gnome-screenshot, scrot). "
+                    "Sem tela gráfica não há o que capturar.")
 
 
 def t_screenshot(ctx, a):
