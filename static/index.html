@@ -109,15 +109,25 @@
 </div>
 
 <div id="modal-folder" class="modal hidden">
-  <div class="modal-card narrow">
+  <div class="modal-card picker">
     <div class="modal-head"><h3>Escolher pasta</h3><button class="icon close">✕</button></div>
-    <div class="modal-body">
-      <div class="row"><input id="folder-path"><button id="folder-go" class="ghost">Ir</button></div>
-      <div id="folder-roots" class="row wrap"></div>
-      <div id="folder-list" class="folder-list"></div>
-      <div class="row"><input id="folder-new" placeholder="nova pasta aqui…"><button id="folder-mkdir" class="ghost">Criar</button></div>
+    <div class="picker-bar">
+      <button id="folder-up" class="icon" title="Pasta acima"><span data-icon="up"></span></button>
+      <div id="folder-crumbs" class="crumbs"></div>
+      <input id="folder-path" class="hidden" spellcheck="false" title="Enter abre o caminho digitado">
+      <button id="folder-edit" class="icon" title="Digitar o caminho"><span data-icon="pencil"></span></button>
     </div>
-    <div class="modal-foot"><button class="ghost close">Cancelar</button><button id="folder-choose" class="primary">Usar esta pasta</button></div>
+    <div class="picker-body">
+      <nav id="folder-places" class="places"></nav>
+      <div class="picker-main">
+        <input id="folder-filter" placeholder="Filtrar pastas…" spellcheck="false">
+        <div id="folder-list" class="folder-list"></div>
+      </div>
+    </div>
+    <div class="modal-foot picker-foot">
+      <div class="row grow"><input id="folder-new" placeholder="Nova pasta aqui…"><button id="folder-mkdir" class="ghost">Criar</button></div>
+      <button class="ghost close">Cancelar</button><button id="folder-choose" class="primary">Usar esta pasta</button>
+    </div>
   </div>
 </div>
 

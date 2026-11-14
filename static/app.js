@@ -31,6 +31,9 @@ const ICONS = {
   sliders: svg('<path d="M4 6h8M16 6h4M4 12h2M10 12h10M4 18h10M18 18h2"/><circle cx="14" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="18" r="2"/>'),
   gear: svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'),
   folder: svg(FOLDER),
+  home: svg('<path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6h-6v6H5a1 1 0 0 1-1-1z"/>'),
+  up: svg('<path d="M12 19V5M6 11l6-6 6 6"/>'),
+  "chev-right": svg('<path d="M10 7l5 5-5 5"/>'),
   "folder-plus": svg(FOLDER + '<path d="M12 10.5v5M9.5 13h5"/>'),
   menu: svg('<path d="M4 7h16M4 12h16M4 17h16"/>'),
   chevron: svg('<path d="M7 10l5 5 5-5"/>'),
@@ -706,52 +709,123 @@ function renderAttachments() {
 
 // ------------------------------------------------------------ seletor de pasta
 let folderCb = null;
+const folder = { path: "", parent: null, dirs: [], roots: [] };  // pasta aberta no seletor
+const sepOf = (p) => (p.includes("\\") ? "\\" : "/");
+const joinPath = (base, name) => base.replace(/[\\/]+$/, "") + sepOf(base) + name;
+
 async function pickFolder(start, cb) {
   folderCb = cb;
   $("#modal-folder").classList.remove("hidden");
   await browse(start || state.info.home);
+  $("#folder-filter").focus();
 }
+
 async function browse(path) {
   try {
-    const r = await api(`/api/fs?path=${encodeURIComponent(path)}`);
-    $("#folder-path").value = r.path;
-    const list = $("#folder-list");
-    list.innerHTML = "";
-    if (r.parent) {
-      const up = document.createElement("div");
-      up.textContent = "..";
-      up.onclick = () => browse(r.parent);
-      list.appendChild(up);
-    }
-    for (const d of r.dirs) {
-      const el = document.createElement("div");
-      el.textContent = d + "/";
-      el.onclick = () => browse(r.path.replace(/[\\/]+$/, "") + (r.path.includes("\\") ? "\\" : "/") + d);
-      list.appendChild(el);
-    }
-    $("#folder-roots").innerHTML = "";
-    for (const root of r.roots || []) {
-      const b = document.createElement("button");
-      b.className = "ghost"; b.textContent = root; b.onclick = () => browse(root);
-      $("#folder-roots").appendChild(b);
-    }
-  } catch (e) { toast(e.message); }
+    Object.assign(folder, await api(`/api/fs?path=${encodeURIComponent(path)}`));
+  } catch (e) { toast(e.message); return; }
+  $("#folder-filter").value = "";
+  showPathInput(false);
+  renderCrumbs();
+  renderPlaces();
+  renderFolders();
 }
-$("#folder-go").onclick = () => browse($("#folder-path").value);
+
+function rowButton(icon, label, onclick, extra = "") {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.innerHTML = `${ICONS[icon]}<span class="n">${esc(label)}</span>${extra}`;
+  b.onclick = onclick;
+  return b;
+}
+
+// caminho em pedaços clicáveis: / › home › você › projeto
+function renderCrumbs() {
+  const box = $("#folder-crumbs");
+  box.innerHTML = "";
+  const sep = sepOf(folder.path);
+  const parts = folder.path.split(/[\\/]+/).filter(Boolean);
+  const add = (label, target, last) => {
+    if (box.children.length) box.insertAdjacentHTML("beforeend", `<span>${ICONS["chev-right"]}</span>`);
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.className = last ? "on" : "";
+    b.onclick = () => browse(target);
+    box.appendChild(b);
+  };
+  let acc = sep === "/" ? "" : null;  // no Windows o primeiro pedaço é a unidade (C:)
+  if (sep === "/") add("/", "/", !parts.length);
+  parts.forEach((part, i) => {
+    acc = acc === null ? part + sep : acc.endsWith(sep) ? acc + part : acc + sep + part;
+    add(part, acc, i === parts.length - 1);
+  });
+  box.scrollLeft = box.scrollWidth;
+}
+
+function renderPlaces() {
+  const box = $("#folder-places");
+  box.innerHTML = "";
+  const seen = new Set();
+  const head = (text) => box.insertAdjacentHTML("beforeend", `<div class="plabel">${text}</div>`);
+  const add = (label, path, icon) => {
+    if (!path || seen.has(path)) return;
+    seen.add(path);
+    const b = rowButton(icon, label, () => browse(path));
+    b.title = path;
+    b.classList.toggle("on", path === folder.path);
+    box.appendChild(b);
+  };
+  head("Atalhos");
+  add("Início", state.info.home, "home");
+  for (const root of folder.roots || []) add(root, root, "folder");
+  const recent = [...new Set(state.sessions.map((s) => s.workdir))].filter((p) => p && p !== state.info.home).slice(0, 8);
+  if (recent.length) head("Projetos");
+  for (const p of recent) add(baseName(p), p, "folder");
+}
+
+function renderFolders() {
+  const list = $("#folder-list");
+  list.innerHTML = "";
+  const q = $("#folder-filter").value.trim().toLowerCase();
+  const dirs = folder.dirs.filter((d) => d.toLowerCase().includes(q));
+  for (const d of dirs)
+    list.appendChild(rowButton("folder", d, () => browse(joinPath(folder.path, d)), `<span class="go">${ICONS["chev-right"]}</span>`));
+  if (!dirs.length)
+    list.innerHTML = `<div class="none">${folder.dirs.length ? "Nenhuma pasta com esse nome." : "Esta pasta não tem subpastas."}</div>`;
+  $("#folder-up").disabled = !folder.parent;
+  $("#folder-choose").textContent = `Usar “${baseName(folder.path) || folder.path}”`;
+}
+
+function showPathInput(show) {
+  $("#folder-crumbs").classList.toggle("hidden", show);
+  const input = $("#folder-path");
+  input.classList.toggle("hidden", !show);
+  input.value = folder.path;
+  if (show) { input.focus(); input.select(); }
+}
+
+$("#folder-up").onclick = () => folder.parent && browse(folder.parent);
+$("#folder-edit").onclick = () => showPathInput($("#folder-path").classList.contains("hidden"));
 $("#folder-path").onkeydown = (e) => { if (e.key === "Enter") browse(e.target.value); };
+$("#folder-filter").oninput = renderFolders;
+$("#folder-filter").onkeydown = (e) => {
+  const only = $$("#folder-list button");
+  if (e.key === "Enter" && only.length === 1) only[0].click();  // sobrou uma pasta no filtro: Enter entra nela
+};
 $("#folder-mkdir").onclick = async () => {
   const name = $("#folder-new").value.trim();
   if (!name) return;
-  const base = $("#folder-path").value.replace(/[\\/]+$/, "");
   try {
-    const r = await api("/api/fs/mkdir", { body: { path: base + "/" + name } });
+    const r = await api("/api/fs/mkdir", { body: { path: joinPath(folder.path, name) } });
     $("#folder-new").value = "";
     browse(r.path);
   } catch (e) { toast(e.message); }
 };
+$("#folder-new").onkeydown = (e) => { if (e.key === "Enter") $("#folder-mkdir").click(); };
 $("#folder-choose").onclick = () => {
   $("#modal-folder").classList.add("hidden");
-  folderCb && folderCb($("#folder-path").value);
+  folderCb && folderCb(folder.path);
 };
 
 // ------------------------------------------------------------ configurações
