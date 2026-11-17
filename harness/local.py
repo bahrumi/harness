@@ -28,7 +28,7 @@ from . import catalog as K
 from . import hardware as HW
 
 RELEASES_URL = os.environ.get("HARNESS_LLAMACPP_RELEASES",
-                              "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest")
+                              "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15")
 HF_URL = os.environ.get("HARNESS_HF_URL", "https://huggingface.co").rstrip("/")
 EXE = "llama-server.exe" if os.name == "nt" else "llama-server"
 MANAGER = None  # LocalManager criado pelo App (o agente usa este)
@@ -91,6 +91,26 @@ def choose_assets(names, hw):
         m = find(rf"llama-.+-bin-macos-{'arm64' if arch == 'arm64' else 'x64'}\.tar\.gz")
         return [m] if m else []
     return []
+
+
+def pick_release(releases, hw):
+    """(tag, assets, opções) da versão mais nova que tem os arquivos desta máquina.
+
+    O llama.cpp publica várias versões por dia: cria a versão e só depois envia os arquivos, um por um. A "última"
+    pode estar sem o arquivo do seu sistema por alguns minutos, então olhamos as anteriores também."""
+    if isinstance(releases, dict):
+        releases = [releases]
+    for rel in releases or []:
+        if rel.get("draft") or rel.get("prerelease"):
+            continue
+        assets = {a["name"]: a for a in rel.get("assets") or [] if a.get("state", "uploaded") == "uploaded"}
+        options = [choose_assets(list(assets), hw)]
+        if hw.get("vendor") and hw.get("os") != "macos":
+            options.append(choose_assets(list(assets), dict(hw, vendor=None)))  # se a versão da GPU não abrir
+        options = [o for i, o in enumerate(options) if o and o not in options[:i]]
+        if options:
+            return rel.get("tag_name") or "latest", assets, options
+    return None, {}, []
 
 
 # ---------------------------------------------------------------- downloads
@@ -217,17 +237,12 @@ class LocalManager:
         return self._start_job("llama.cpp", "install", self._install)
 
     def _install(self, job):
-        rel = get_json(RELEASES_URL)
-        tag = rel.get("tag_name") or "latest"
-        assets = {a["name"]: a for a in rel.get("assets") or []}
         hw = self.hardware()
-        options = [choose_assets(list(assets), hw)]
-        if hw.get("vendor") and hw.get("os") != "macos":
-            options.append(choose_assets(list(assets), dict(hw, vendor=None)))  # se a versão da GPU não abrir
-        options = [o for i, o in enumerate(options) if o and o not in options[:i]]
+        tag, assets, options = pick_release(get_json(RELEASES_URL), hw)
         if not options:
-            raise LocalError("não há versão pronta do llama.cpp para este sistema; instale manualmente e aponte o "
-                             "caminho do llama-server nas Configurações")
+            raise LocalError(f"não achei uma versão pronta do llama.cpp para {hw.get('os')}/{hw.get('arch')} nas "
+                             "últimas versões publicadas. Tente de novo em alguns minutos, ou instale o llama.cpp "
+                             "à mão e aponte o caminho do llama-server nas Configurações.")
         errors = []
         for names in options:
             try:
