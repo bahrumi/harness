@@ -51,11 +51,31 @@ class ChooseAssetsTests(unittest.TestCase):
         self.assertEqual(self.pick(os="macos", vendor="apple", arch="arm64"), ["llama-b9000-bin-macos-arm64.tar.gz"])
 
 
+class PickReleaseTests(unittest.TestCase):
+    def test_skips_release_still_uploading(self):
+        mac = {"os": "macos", "arch": "arm64", "vendor": "apple", "gpu": "Apple M6"}
+        releases = [
+            {"tag_name": "b9002", "assets": [{"name": "cudart-llama-bin-win-cuda-12.4-x64.zip"}]},  # recém-criada
+            {"tag_name": "b9001", "draft": True, "assets": [{"name": "llama-b9001-bin-macos-arm64.tar.gz"}]},
+            {"tag_name": "b9000", "assets": [{"name": n} for n in RELEASE]},
+        ]
+        tag, assets, options = L.pick_release(releases, mac)
+        self.assertEqual((tag, options), ("b9000", [["llama-b9000-bin-macos-arm64.tar.gz"]]))
+        self.assertEqual(L.pick_release(releases[:1], mac), (None, {}, []))
+
+    def test_gpu_build_then_cpu_fallback(self):
+        hw = {"os": "linux", "arch": "x64", "vendor": "amd"}
+        _, _, options = L.pick_release({"tag_name": "b9000", "assets": [{"name": n} for n in RELEASE]}, hw)
+        self.assertEqual(options, [["llama-b9000-bin-ubuntu-vulkan-x64.tar.gz"], ["llama-b9000-bin-ubuntu-x64.tar.gz"]])
+
+
 class CatalogTests(unittest.TestCase):
     def test_recommendations_by_machine(self):
         top = lambda **hw: K.rank(dict({"gpu_bandwidth": 288}, **hw))[0]  # noqa: E731
         self.assertEqual(top(vram_gb=16, ram_gb=32)["id"], "qwen3.6-35b-a3b")  # 4060 Ti 16 GB: MoE
         self.assertEqual(top(vram_gb=24, ram_gb=64, gpu_bandwidth=936)["id"], "qwen3.8-27b")  # 3090: denso 27B
+        mac = top(vram_gb=21.4, ram_gb=32, gpu_bandwidth=HW.apple_bandwidth("Apple M6"), unified_memory=True)
+        self.assertEqual(mac["id"], "qwen3.6-35b-a3b")  # Mac de 32 GB: o MoE de 35B cabe na memória unificada
         small = top(vram_gb=0, ram_gb=16, gpu_bandwidth=0)
         self.assertEqual(small["id"], "qwen3.5-4b")
         self.assertTrue(small["recommended"])

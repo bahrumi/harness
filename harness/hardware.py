@@ -58,13 +58,15 @@ def bandwidth_of(name):
 def apple_bandwidth(chip):
     """Banda da memória unificada dos chips Apple (GB/s), pelo nome (ex.: "Apple M4 Pro")."""
     n = (chip or "").lower()
+    m = re.search(r"\bm(\d+)", n)
+    gen = int(m.group(1)) if m else 0
     if "ultra" in n:
         return 800
     if "max" in n:
-        return 500
+        return 500 if gen < 5 else 550
     if "pro" in n:
-        return 250
-    return 120
+        return 200 if gen < 4 else 273 if gen == 4 else 300
+    return 100 if gen < 4 else 120 if gen == 4 else 150
 
 
 def parse_nvidia_smi(text):
@@ -211,7 +213,8 @@ def detect(disk_path=None):
     if apple:
         # memória unificada: a GPU usa a mesma RAM (o macOS libera ~70% dela para a GPU)
         chip = _run(["sysctl", "-n", "machdep.cpu.brand_string"]).strip() or "Apple Silicon"
-        gpus = [{"name": chip, "vendor": "apple", "vram_gb": round(total * 0.7, 1), "free_gb": None}]
+        gpus = [{"name": chip, "vendor": "apple", "vram_gb": round(total * (0.75 if total > 36 else 0.67), 1),
+                 "free_gb": None}]
     else:
         gpus = _nvidia()
         gpus += _windows_registry() if system == "windows" else _linux_drm() if system == "linux" else []
