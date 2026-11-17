@@ -13,12 +13,15 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__
+from . import catalog as K
+from . import local as L
 from . import tools as T
 from .agent import Runner
 import threading
 
 from .config import DATA_DIR, MODES, ROOT, STATIC_DIR, Settings
-from .ollama import Ollama, OllamaError
+from .ollama import OllamaError
+from .openai_compat import make_client
 from .sessions import SessionStore
 
 
@@ -27,13 +30,15 @@ class App:
         self.settings = Settings(Path(data_dir) / "settings.json")
         self.store = SessionStore(Path(data_dir) / "sessions")
         self.processes = T.ProcessRegistry()
+        self.local = L.LocalManager(data_dir, self.settings)
+        L.MANAGER = self.local
         self.imported = self.store.import_legacy(legacy_dir) if legacy_dir else []
 
     def compact_on_start(self, wait=False):
         """Ao iniciar: resume, uma de cada vez, as conversas que já passaram do limite do contexto."""
         def work():
-            if not self.settings["auto_compact"]:
-                return
+            if not self.settings["auto_compact"] or self.settings["backend"] == "local":
+                return  # local: não carrega um modelo pesado só para resumir; resume na próxima mensagem
             for _ in range(30):  # espera o Ollama subir (até ~1 min)
                 try:
                     self.ollama().version()
@@ -62,10 +67,18 @@ class App:
         return t
 
     def ollama(self):
-        return Ollama(self.settings["ollama_url"])
+        return make_client(self.settings.all())
 
     def pick_default_model(self):
-        """Se nenhum modelo foi escolhido, escolhe um instalado com tools (preferindo Qwen)."""
+        """Se nenhum modelo foi escolhido, escolhe um instalado com tools (preferindo Qwen). No modo local, o
+        melhor modelo já baixado para esta máquina."""
+        if self.settings["backend"] == "local":
+            if self.local.downloaded(self.settings["local_model"]):
+                return
+            ids = set(self.local.downloaded_ids())
+            best = next((r["id"] for r in K.rank(self.local.hardware(), self.settings["num_ctx"]) if r["id"] in ids), None)
+            self.settings.update({"local_model": best or ""})
+            return
         if self.settings["model"]:
             return
         try:
@@ -142,10 +155,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _check_origin(self):
         # Proteção contra sites de terceiros chamando a API local (CSRF / DNS rebinding).
-        host = (self.headers.get("Host") or "").split(":")[0]
-        allowed = {"localhost", "127.0.0.1", "[::1]", self.server.server_address[0]}
         if os.environ.get("HARNESS_ALLOW_REMOTE"):
             return
+        host = _hostname(self.headers.get("Host") or "")
+        allowed = {"localhost", "127.0.0.1", "::1", self.server.server_address[0]}
         if host not in allowed:
             raise HttpError(403, "host não permitido")
         origin = self.headers.get("Origin")
@@ -191,6 +204,14 @@ class Handler(BaseHTTPRequestHandler):
         self.dispatch("PATCH")
 
 
+def _hostname(host_header):
+    """Nome do host de um cabeçalho Host, sem a porta. Entende IPv6 entre colchetes ("[::1]:8765" -> "::1")."""
+    try:
+        return (urlparse("//" + host_header.strip()).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
 def _session(h, sid):
     s = h.app.store.get(sid)
     if not s:
@@ -228,8 +249,11 @@ def state(h, query):
     info = {"version": __version__, "settings": app.settings.all(), "modes": MODES,
             "playwright": T.playwright_available(), "ollama": None, "models": [], "ollama_error": None,
             "home": str(Path.home())}
+    if app.settings["backend"] == "local":
+        return dict(info, **local_state(app))
     try:
         client = app.ollama()
+        info["backend_name"] = client.name
         info["ollama"] = client.version()
         info["models"] = client.list_models()
     except OllamaError as e:
@@ -237,9 +261,96 @@ def state(h, query):
     return info
 
 
+def local_state(app):
+    """Estado do modo local no formato do /api/state (modelos = os baixados)."""
+    m = app.local
+    srv = m.status()
+    models = [{"name": r["id"], "label": r["name"], "size": int(r["size_gb"] * 1e9), "parameter_size": "",
+               "capabilities": ["completion", "tools"] + (["vision"] if r["vision"] else []),
+               "context_length": r["ctx"]} for r in K.CATALOG if m.downloaded(r["id"])]
+    error = None
+    if not m.llama_server():
+        error = "o llama.cpp ainda não está instalado: abra Modelos"
+    elif not models:
+        error = "nenhum modelo baixado: abra Modelos"
+    current = K.BY_ID.get(app.settings["local_model"], {}).get("name") or "nenhum modelo"
+    state = {"ready": "carregado", "starting": "carregando", "error": "erro"}.get(srv["state"], "liga ao enviar")
+    return {"backend_name": "llama.cpp", "ollama": f"llama.cpp · {current} ({state})", "models": models,
+            "ollama_error": error, "local_server": srv}
+
+
+@route("GET", "/api/local")
+def local_overview(h, query):
+    if query.get("refresh"):
+        h.app.local.hardware(refresh=True)
+    return h.app.local.overview(int(h.app.settings["num_ctx"]))
+
+
+@route("POST", "/api/local/install")
+def local_install(h, query):
+    h.app.local.install()
+    return {"ok": True}
+
+
+@route("POST", "/api/local/download")
+def local_download(h, query):
+    mid = h.body().get("id", "")
+    try:
+        h.app.local.download(mid)
+    except L.LocalError as e:
+        raise HttpError(400, str(e))
+    return {"ok": True}
+
+
+@route("POST", "/api/local/cancel")
+def local_cancel(h, query):
+    h.app.local.cancel(h.body().get("id", ""))
+    return {"ok": True}
+
+
+@route("POST", "/api/local/delete")
+def local_delete(h, query):
+    mid = h.body().get("id", "")
+    if mid not in K.BY_ID:
+        raise HttpError(400, "modelo desconhecido")
+    h.app.local.delete(mid)
+    if h.app.settings["local_model"] == mid:
+        h.app.settings.update({"local_model": ""})
+        h.app.pick_default_model()
+    return {"ok": True}
+
+
+@route("POST", "/api/local/use")
+def local_use(h, query):
+    """Passa a usar este modelo local (e o modo local). O servidor troca de modelo na próxima mensagem."""
+    mid = h.body().get("id", "")
+    if not h.app.local.downloaded(mid):
+        raise HttpError(400, "esse modelo ainda não foi baixado")
+    return {"settings": h.app.settings.update({"backend": "local", "local_model": mid})}
+
+
+@route("POST", "/api/local/stop")
+def local_stop(h, query):
+    h.app.local.stop()
+    return {"ok": True}
+
+
 @route("POST", "/api/settings")
 def save_settings(h, query):
-    return {"settings": h.app.settings.update(h.body())}
+    app = h.app
+    before = {k: app.settings[k] for k in ("backend", "ollama_url", "openai_url")}
+    settings = app.settings.update(h.body())
+    if any(settings[k] != v for k, v in before.items()):
+        # trocou de servidor: o modelo escolhido pode não existir lá; escolhe um que exista
+        try:
+            names = [m["name"] for m in app.ollama().list_models()]
+        except OllamaError:
+            names = None
+        if names is not None and settings["model"] not in names:
+            app.settings.update({"model": ""})
+            app.pick_default_model()
+            settings = app.settings.all()
+    return {"settings": settings}
 
 
 @route("GET", "/api/fs")

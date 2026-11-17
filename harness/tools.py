@@ -58,6 +58,7 @@ class ToolContext:
     emit_output: callable = None  # emit_output(texto) -> saída ao vivo para a interface
     processes: "ProcessRegistry" = None
     todos_cb: callable = None
+    owner: str = None  # id da conversa: cada conversa só vê os próprios processos em segundo plano
 
 
 # ---------------------------------------------------------------- utilidades
@@ -258,7 +259,7 @@ class ProcessRegistry:
         self._procs = {}
         self._lock = threading.Lock()
 
-    def start(self, command, cwd, log_dir):
+    def start(self, command, cwd, log_dir, owner=None):
         log_dir.mkdir(parents=True, exist_ok=True)
         pid_key = uuid.uuid4().hex[:6]
         log_path = log_dir / f"proc_{pid_key}.log"
@@ -266,31 +267,32 @@ class ProcessRegistry:
         proc = _popen(command, cwd, log)
         with self._lock:
             self._procs[pid_key] = {"proc": proc, "log": log_path, "command": command,
-                                    "started": time.time(), "fh": log}
+                                    "started": time.time(), "fh": log, "owner": owner}
         return pid_key
 
-    def get(self, key):
+    def get(self, key, owner=None):
         with self._lock:
             info = self._procs.get(key)
-        if not info:
-            raise ToolError(f"processo '{key}' não existe. Processos: {', '.join(self.keys()) or 'nenhum'}")
+        if not info or (owner is not None and info["owner"] != owner):
+            raise ToolError(f"processo '{key}' não existe. Processos: {', '.join(self.keys(owner)) or 'nenhum'}")
         return info
 
-    def keys(self):
+    def keys(self, owner=None):
+        """Ids dos processos (só os da conversa `owner`, se dada)."""
         with self._lock:
-            return list(self._procs)
+            return [k for k, v in self._procs.items() if owner is None or v["owner"] == owner]
 
-    def output(self, key, tail_chars=8000):
-        info = self.get(key)
+    def output(self, key, tail_chars=8000, owner=None):
+        info = self.get(key, owner)
         try:
             data = strip_ansi(info["log"].read_bytes().decode("utf-8", "replace"))
         except OSError:
             data = ""
         return data[-tail_chars:]
 
-    def describe(self):
+    def describe(self, owner=None):
         with self._lock:
-            items = list(self._procs.items())
+            items = [(k, v) for k, v in self._procs.items() if owner is None or v["owner"] == owner]
         out = []
         for key, info in items:
             code = info["proc"].poll()
@@ -298,8 +300,8 @@ class ProcessRegistry:
             out.append({"id": key, "command": info["command"], "status": status, "pid": info["proc"].pid})
         return out
 
-    def kill(self, key):
-        info = self.get(key)
+    def kill(self, key, owner=None):
+        info = self.get(key, owner)
         kill_tree(info["proc"])
         info["fh"].close()
         return info["proc"].returncode
@@ -322,7 +324,7 @@ def t_bash(ctx, a):
     if not cwd.is_dir():
         raise ToolError(f"pasta não existe: {cwd}")
     if a.get("background"):
-        key = ctx.processes.start(command, cwd, ctx.session_dir / "procs")
+        key = ctx.processes.start(command, cwd, ctx.session_dir / "procs", ctx.owner)
         deadline = time.time() + 4
         while time.time() < deadline and not ctx.stop_event.is_set():
             time.sleep(0.25)
@@ -348,19 +350,20 @@ def t_bash(ctx, a):
 
 def t_process_output(ctx, a):
     key = a.get("id", "")
-    info = ctx.processes.get(key)
+    info = ctx.processes.get(key, ctx.owner)
     code = info["proc"].poll()
     state = "rodando" if code is None else f"terminou com código {code}"
-    return ToolResult(f"[{key}: {state}]\n" + (ctx.processes.output(key, int(a.get("tail_chars") or 8000)) or "(sem saída)"))
+    out = ctx.processes.output(key, int(a.get("tail_chars") or 8000), ctx.owner)
+    return ToolResult(f"[{key}: {state}]\n" + (out or "(sem saída)"))
 
 
 def t_process_kill(ctx, a):
-    code = ctx.processes.kill(a.get("id", ""))
+    code = ctx.processes.kill(a.get("id", ""), ctx.owner)
     return ToolResult(f"processo {a.get('id')} encerrado (código {code})")
 
 
 def t_process_list(ctx, a):
-    procs = ctx.processes.describe()
+    procs = ctx.processes.describe(ctx.owner)
     if not procs:
         return ToolResult("nenhum processo em segundo plano")
     return ToolResult("\n".join(f"{p['id']}  pid={p['pid']}  {p['status']}  $ {p['command']}" for p in procs))
@@ -381,6 +384,8 @@ def t_read_file(ctx, a):
     offset = max(int(a.get("offset") or 1), 1)
     limit = int(a.get("limit") or 2000)
     chunk = lines[offset - 1: offset - 1 + limit]
+    if lines and offset > len(lines):
+        raise ToolError(f"offset {offset} passa do fim do arquivo: {path} tem {len(lines)} linhas")
     body = "\n".join(f"{i:>6}\t{line[:2000]}" for i, line in enumerate(chunk, start=offset))
     total = len(lines)
     head = f"{path} ({total} linhas)"
@@ -399,11 +404,12 @@ def t_write_file(ctx, a):
     content = a.get("content")
     if content is None:
         raise ToolError("falta 'content'")
-    old = path.read_text("utf-8", "replace") if path.is_file() else ""
+    existed = path.is_file()
+    old = path.read_text("utf-8", "replace") if existed else ""
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", encoding="utf-8", newline="") as f:
         f.write(content)
-    verb = "atualizado" if old else "criado"
+    verb = "atualizado" if existed else "criado"
     return ToolResult(f"arquivo {verb}: {path} ({content.count(chr(10)) + 1} linhas)", diff=_diff(old, content, path))
 
 
@@ -950,7 +956,7 @@ def needs_approval(tool, args, mode, workdir, always_allowed):
     if tool.kind == "read":
         return None
     if mode == "readonly":
-        return "deny"
+        return None if tool.kind == "net" else "deny"  # internet só lê: liberada, como diz o README
     if tool.name in always_allowed:
         return None
     if mode == "auto":

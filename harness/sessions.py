@@ -27,6 +27,7 @@ class Session:
         # estado ao vivo (não persiste): o que está acontecendo agora
         self.live = {"running": False, "partial": None, "outputs": {}, "approvals": {}, "status": ""}
         self.runner = None
+        self.deleted = False  # apagada: um runner que ainda termina não pode recriar a pasta
 
     @property
     def dir(self):
@@ -42,6 +43,8 @@ class Session:
 
     def save(self):
         with self.lock:
+            if self.deleted:
+                return
             self.updated = time.time()
             data = self.to_dict()
             data.pop("running", None)
@@ -52,6 +55,8 @@ class Session:
 
     def save_keep_time(self):
         with self.lock:
+            if self.deleted:
+                return
             data = self.to_dict()
             data.pop("running", None)
             (self.dir / "session.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
@@ -166,8 +171,11 @@ class SessionStore:
         with self._lock:
             s = self._sessions.pop(sid, None)
         if s:
-            if s.runner:
-                s.runner.stop()
+            with s.lock:
+                s.deleted = True
+                runner = s.runner
+            if runner:
+                runner.stop()
             shutil.rmtree(s.dir, ignore_errors=True)
         return s is not None
 
