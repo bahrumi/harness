@@ -12,7 +12,8 @@ from . import compact as C
 from . import focus as F
 from . import small as S
 from . import tools as T
-from .ollama import Ollama, OllamaError
+from .ollama import OllamaError
+from .openai_compat import make_client
 from .prompt import build_system_prompt
 
 OUTPUT_RESERVE = 4096  # tokens reservados para a resposta
@@ -351,7 +352,7 @@ class Runner:
         model = st.get("model")
         if not model:
             raise OllamaError("nenhum modelo escolhido. Abra Configurações e selecione um modelo do Ollama.")
-        client = Ollama(st["ollama_url"])
+        client = make_client(st)
         caps = client.capabilities(model)
         vision = caps is None or "vision" in caps  # desconhecido: deixa tentar
         max_ctx = client.context_length(model)

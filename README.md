@@ -99,10 +99,26 @@ significa "terminei". O harness detecta as paradas suspeitas e pede para o model
 - o modelo **anunciou o próximo passo** ("agora vou…", "let me…") e não chamou nenhuma ferramenta;
 - a **lista de tarefas** ainda tem itens pendentes (só uma vez por pedido).
 
-Cada continuação aparece na conversa ("↻ Continuando automaticamente: motivo"). Se o modelo terminar com uma
+Cada continuação aparece na conversa ("↻ Harness: motivo"). Se o modelo terminar com uma
 pergunta para você, o harness não insiste. O limite padrão é de 3 continuações seguidas sem nenhuma ferramenta, e
 depois disso aparece um aviso para mandar "continue". Dá para mudar o limite em Configurações (0 desliga). Chamadas de
 ferramenta escritas dentro do raciocínio também são reconhecidas.
+
+### Foco no objetivo
+
+Modelos locais se perdem com mais facilidade em tarefas longas. O harness acompanha o andamento de cada pedido e
+intervém com uma nota curta (que repete o pedido e os itens pendentes) quando:
+
+- **várias ferramentas falham em sequência** (3): pede para parar de repetir e mudar de abordagem;
+- **muitos passos sem progresso** (10 passos sem alterar arquivo nem concluir item da lista): relembra o objetivo
+  e, se o pedido era só uma pergunta, pede a resposta em vez de mais exploração;
+- **faltam poucos passos** para o limite: pede para priorizar, verificar e resumir;
+- **o modelo alterou código e quer encerrar sem rodar nada**: pede uma vez para testar (testes, build, o programa);
+- **o limite de passos acaba**: faz uma última chamada, sem ferramentas, para o modelo escrever o que fez, como
+  verificou e o que falta, em vez de parar no meio.
+
+Quando o contexto enche e as mensagens antigas são cortadas ou resumidas, o **pedido atual continua fixado** no
+contexto. Dá para desligar o foco e a verificação em Configurações → Ajudas para modelos pequenos.
 
 ### Memória do projeto (AGENTS.md)
 
@@ -118,6 +134,40 @@ Na primeira vez que sobe, o harness importa as conversas da versão anterior (`s
 iniciar, toda conversa que já passou do limite de resumo é **resumida em segundo plano**, uma de cada vez, assim
 que o Ollama responder. Com isso dá para continuar um projeto cuja conversa tinha estourado o contexto: abra a
 conversa e peça para continuar.
+
+## Outros servidores de modelo (llama.cpp, LM Studio, vLLM)
+
+Além do Ollama, o harness fala com qualquer servidor com API compatível com OpenAI (`/v1/chat/completions` com
+tools): o `llama-server` do llama.cpp, LM Studio, vLLM, LocalAI, Jan. Em Configurações, escolha **Servidor do
+modelo → Compatível com OpenAI** e informe a URL (ex.: `http://127.0.0.1:8080/v1`). Com o `llama-server` o harness
+lê o contexto real (`-c`) e se o modelo tem visão; nos outros, ajuste a janela de contexto à mão.
+
+```bash
+llama-server -m modelo.gguf --jinja -c 32768 -ngl 99 --port 8080
+```
+
+O `--jinja` é necessário para as chamadas de ferramenta funcionarem.
+
+### Juntar GPUs de mais de um computador
+
+O Ollama não divide um modelo entre máquinas, mas o llama.cpp divide, com o backend **RPC**: cada computador
+extra roda um `rpc-server` com a própria GPU (CUDA na NVIDIA, Vulkan na AMD) e o principal roda o `llama-server`
+com `--rpc ip1:50052,ip2:50052`. As camadas do modelo são repartidas entre as GPUs, e o harness conversa com o
+`llama-server` como acima.
+
+```bash
+# em cada máquina extra (llama.cpp compilado com -DGGML_RPC=ON e o backend da GPU)
+rpc-server -H 0.0.0.0 -p 50052
+```
+
+```bash
+# na máquina principal
+llama-server -m modelo.gguf --jinja -c 32768 -ngl 99 --rpc 192.168.0.20:50052 --port 8080
+```
+
+Funciona bem numa **rede local cabeada**. Pela internet a latência de cada token derruba a velocidade. O
+`rpc-server` **não tem senha nem criptografia**: nunca o deixe exposto na internet; entre casas, use uma VPN (ex.:
+WireGuard/Tailscale).
 
 ## Configurações
 
@@ -163,6 +213,8 @@ harness/
   agent.py      loop do agente, contexto, aprovações, parada
   tools.py      ferramentas e regras de permissão
   ollama.py     cliente do /api/chat, /api/tags, /api/show
+  openai_compat.py  cliente de servidores compatíveis com OpenAI (llama.cpp, LM Studio, vLLM)
+  focus.py      foco no objetivo: lembretes, verificação antes de encerrar
   sessions.py   conversas em disco + estado ao vivo
   prompt.py     prompt de sistema (ambiente + AGENTS.md)
   config.py     configurações
@@ -182,5 +234,5 @@ um modelo escrever a chamada como texto (`<tool_call>…</tool_call>` ou `<funct
 python3 -m unittest discover -s tests -t .
 ```
 
-Os testes sobem um Ollama falso e cobrem ferramentas, permissões, contexto, o loop completo pela API HTTP,
+Os testes sobem um Ollama falso (e um llama-server falso) e cobrem ferramentas, permissões, contexto, o loop completo pela API HTTP,
 aprovações, a parada e o SSE.

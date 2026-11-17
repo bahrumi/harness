@@ -72,7 +72,13 @@
   <div class="modal-card">
     <div class="modal-head"><h3>Configurações</h3><button class="icon close">✕</button></div>
     <form id="settings-form" class="modal-body grid">
-      <label>URL do Ollama<input name="ollama_url"></label>
+      <label>Servidor do modelo<select name="backend">
+        <option value="ollama">Ollama</option>
+        <option value="openai">Compatível com OpenAI (llama.cpp, LM Studio, vLLM…)</option></select></label>
+      <label data-backend="ollama">URL do Ollama<input name="ollama_url"></label>
+      <label data-backend="openai">URL do servidor (/v1)<input name="openai_url" placeholder="http://127.0.0.1:8080/v1">
+        <small>llama.cpp: <code>llama-server -m modelo.gguf --jinja -c 32768</code> (com <code>--rpc</code> para usar GPUs de outras máquinas).</small></label>
+      <label data-backend="openai">Chave da API (se o servidor pedir)<input name="openai_key" type="password" autocomplete="off"></label>
       <label>Modelo<select name="model"></select></label>
       <label class="full">Pasta de trabalho padrão (novas conversas)
         <div class="row"><input name="workdir"><button type="button" class="ghost" data-pick="workdir">Escolher…</button></div></label>

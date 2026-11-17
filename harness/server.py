@@ -18,7 +18,8 @@ from .agent import Runner
 import threading
 
 from .config import DATA_DIR, MODES, ROOT, STATIC_DIR, Settings
-from .ollama import Ollama, OllamaError
+from .ollama import OllamaError
+from .openai_compat import make_client
 from .sessions import SessionStore
 
 
@@ -62,7 +63,7 @@ class App:
         return t
 
     def ollama(self):
-        return Ollama(self.settings["ollama_url"])
+        return make_client(self.settings.all())
 
     def pick_default_model(self):
         """Se nenhum modelo foi escolhido, escolhe um instalado com tools (preferindo Qwen)."""
@@ -238,6 +239,7 @@ def state(h, query):
             "home": str(Path.home())}
     try:
         client = app.ollama()
+        info["backend_name"] = client.name
         info["ollama"] = client.version()
         info["models"] = client.list_models()
     except OllamaError as e:
@@ -247,7 +249,20 @@ def state(h, query):
 
 @route("POST", "/api/settings")
 def save_settings(h, query):
-    return {"settings": h.app.settings.update(h.body())}
+    app = h.app
+    before = {k: app.settings[k] for k in ("backend", "ollama_url", "openai_url")}
+    settings = app.settings.update(h.body())
+    if any(settings[k] != v for k, v in before.items()):
+        # trocou de servidor: o modelo escolhido pode não existir lá; escolhe um que exista
+        try:
+            names = [m["name"] for m in app.ollama().list_models()]
+        except OllamaError:
+            names = None
+        if names is not None and settings["model"] not in names:
+            app.settings.update({"model": ""})
+            app.pick_default_model()
+            settings = app.settings.all()
+    return {"settings": settings}
 
 
 @route("GET", "/api/fs")

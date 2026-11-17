@@ -25,7 +25,10 @@ def _default_ollama_url():
 
 
 DEFAULTS = {
+    "backend": "ollama",  # ollama | openai (llama.cpp llama-server, LM Studio, vLLM...)
     "ollama_url": _default_ollama_url(),
+    "openai_url": "http://127.0.0.1:8080/v1",  # servidor compatível com OpenAI
+    "openai_key": "",  # chave, se o servidor pedir (a maioria dos locais não pede)
     "model": "",
     "workdir": str(Path.home()),
     "mode": "ask",  # readonly | ask | edits | auto
@@ -102,7 +105,9 @@ class Settings:
                 if not p.is_dir():
                     raise ValueError(f"pasta não existe: {p}")
                 value = str(p.resolve())
-            if key == "ollama_url":
+            if key == "backend" and value not in ("ollama", "openai"):
+                raise ValueError(f"backend inválido: {value}")
+            if key in ("ollama_url", "openai_url"):
                 value = str(value).rstrip("/")
             clean[key] = value
         with self._lock:

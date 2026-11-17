@@ -84,12 +84,12 @@ async function loadState() {
   const st = $("#ollama-status");
   if (state.info.ollama_error) {
     st.className = "ollama-status bad";
-    st.textContent = `Ollama offline · harness ${state.info.version}`;
+    st.textContent = `${state.info.settings.backend === "openai" ? "Servidor" : "Ollama"} offline · harness ${state.info.version}`;
     st.title = state.info.ollama_error;
   } else {
     st.className = "ollama-status ok";
-    st.textContent = `Ollama ${state.info.ollama} · ${state.info.models.length} modelo(s) · harness ${state.info.version}`;
-    st.title = state.info.settings.ollama_url;
+    st.textContent = `${state.info.ollama} · ${state.info.models.length} modelo(s) · harness ${state.info.version}`;
+    st.title = state.info.settings.backend === "openai" ? state.info.settings.openai_url : state.info.settings.ollama_url;
   }
   renderChips();
   const name = (state.info.settings.user_name || "").trim();
@@ -100,7 +100,7 @@ async function loadState() {
 function renderChips() {
   const s = state.info.settings;
   $("#model-btn .v").textContent = s.model ? s.model.split("/").pop() : "escolher modelo";
-  $("#model-btn").title = `Modelo do Ollama: ${s.model || "nenhum"}`;
+  $("#model-btn").title = `Modelo: ${s.model || "nenhum"}`;
   $("#mode-btn .v").textContent = MODE_NAMES[s.mode] || s.mode;
 }
 
@@ -839,12 +839,17 @@ function openSettings() {
     else el.value = s[el.name] ?? "";
   }
   updateCtxHint();
+  showBackendFields();
   const info = [];
-  info.push(state.info.ollama_error ? `⚠ ${state.info.ollama_error}` : `Ollama ${state.info.ollama} conectado.`);
+  info.push(state.info.ollama_error ? `⚠ ${state.info.ollama_error}` : `${state.info.ollama} conectado.`);
   info.push(state.info.playwright ? "Playwright instalado: browser_screenshot disponível." :
     "Playwright não instalado: sem browser_screenshot (veja o README para ativar).");
   $("#settings-info").innerHTML = info.map(esc).join("<br>");
   $("#modal-settings").classList.remove("hidden");
+}
+function showBackendFields() {
+  const b = $("#settings-form").backend.value;
+  $$("#settings-form [data-backend]").forEach((el) => el.classList.toggle("hidden", el.dataset.backend !== b));
 }
 function modelInfo(name) {
   return (state.info.models || []).find((m) => m.name === name);
@@ -860,7 +865,8 @@ function updateCtxHint() {
     hint.innerHTML = `Máximo deste modelo: <b>${max.toLocaleString("pt-BR")}</b> tokens. ` +
       `<button type="button" class="link" id="ctx-max">usar o máximo</button>` +
       (over ? `<br><span class="warn">Acima do máximo: será usado ${max.toLocaleString("pt-BR")}.</span>` : "") +
-      `<br>Mais contexto ocupa mais memória (VRAM/RAM); se não couber, o Ollama joga parte para a CPU e fica lento.`;
+      (state.info.settings.backend === "openai" ? `<br>No llama-server o contexto é o do <code>-c</code> com que ele foi iniciado.`
+        : `<br>Mais contexto ocupa mais memória (VRAM/RAM); se não couber, o Ollama joga parte para a CPU e fica lento.`);
     $("#ctx-max").onclick = () => { f.num_ctx.value = max; updateCtxHint(); };
   } else {
     hint.textContent = m ? "O Ollama não informou o máximo deste modelo. Mais contexto ocupa mais memória de vídeo."
@@ -883,6 +889,7 @@ $("#save-settings").onclick = async () => {
   } catch (e) { toast(e.message, 6000); }
 };
 $("#settings-form").model.addEventListener("change", updateCtxHint);
+$("#settings-form").backend.addEventListener("change", showBackendFields);
 $("#settings-form").num_ctx.addEventListener("input", updateCtxHint);
 $$("[data-pick]").forEach((b) => (b.onclick = () => {
   const input = $(`[name=${b.dataset.pick}]`);

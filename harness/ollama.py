@@ -13,6 +13,8 @@ class OllamaError(Exception):
 
 
 class Ollama:
+    name = "Ollama"
+
     def __init__(self, base_url):
         self.base = base_url.rstrip("/")
         self._show_cache = {}
