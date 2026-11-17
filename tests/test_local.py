@@ -169,6 +169,7 @@ class FakeHub:
         self.blobs = {"/dl/llama-b9000-bin-ubuntu-x64.tar.gz": _tar({"llama-b9000/llama-server": FAKE_SERVER.encode()}),
                       "/test/model/resolve/main/T-Q4_K_M.gguf": os.urandom(300_000)}
         self.hits = []
+        self.ignore_range = False
         self.fail_once = {"/test/model/resolve/main/T-Q4_K_M.gguf"}  # corta no meio na primeira vez
         hub = self
 
@@ -191,14 +192,15 @@ class FakeHub:
                     self.send_response(404)
                     self.end_headers()
                     return
-                start = 0
+                start, end = 0, len(data) - 1
                 rng = self.headers.get("Range")
-                if rng:
-                    start = int(rng.split("=")[1].split("-")[0])
+                if rng and not hub.ignore_range:
+                    a, b = rng.split("=")[1].split("-")
+                    start, end = int(a), int(b) if b else len(data) - 1
                     self.send_response(206)
                 else:
                     self.send_response(200)
-                body = data[start:]
+                body = data[start:end + 1]
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 if self.path in hub.fail_once:
@@ -222,6 +224,62 @@ class FakeHub:
 
     def close(self):
         self.server.shutdown()
+
+
+class ParallelDownloadTests(unittest.TestCase):
+    def setUp(self):
+        self.hub = FakeHub()
+        self.hub.fail_once = set()
+        self.data = os.urandom(1_000_000)
+        self.hub.blobs["/big.bin"] = self.data
+        self.url = self.hub.url + "/big.bin"
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dest = Path(self.tmp.name) / "big.bin"
+        self.old = (L.SEGMENT_MIN, L.CHUNK)
+        L.SEGMENT_MIN, L.CHUNK = 100_000, 16_384
+
+    def tearDown(self):
+        L.SEGMENT_MIN, L.CHUNK = self.old
+        self.hub.close()
+        self.tmp.cleanup()
+
+    def test_parallel_segments(self):
+        got = []
+        L.fetch_parallel(self.url, self.dest, len(self.data), got.append, parts=8)
+        self.assertEqual(self.dest.read_bytes(), self.data)
+        self.assertEqual(sum(got), len(self.data))
+        ranges = [r for p, r in self.hub.hits if p == "/big.bin"]
+        self.assertEqual(len(ranges), 8)  # 8 conexões, um pedaço cada
+        self.assertFalse(self.dest.with_name("big.bin.part.json").exists())
+
+    def test_resume_from_state_and_old_single_part(self):
+        # um .part antigo, de uma conexão só (como o de quem atualizou no meio de um download)
+        part = self.dest.with_name("big.bin.part")
+        part.write_bytes(self.data[:300_000])
+        self.assertEqual(L.partial_done(self.dest), 300_000)
+        cancel = threading.Event()
+        seen = []
+
+        def on_bytes(n):
+            seen.append(n)
+            if sum(seen) > 200_000:
+                cancel.set()  # interrompe no meio
+        with self.assertRaises(L.LocalError):
+            L.fetch_parallel(self.url, self.dest, len(self.data), on_bytes, cancel, parts=4)
+        done = L.partial_done(self.dest)
+        self.assertGreater(done, 300_000)
+        self.assertLess(done, len(self.data))
+        rest = []
+        L.fetch_parallel(self.url, self.dest, len(self.data), rest.append, parts=4)
+        self.assertEqual(self.dest.read_bytes(), self.data)
+        self.assertEqual(done + sum(rest), len(self.data))  # nada baixado duas vezes
+
+    def test_server_without_ranges_falls_back(self):
+        self.hub.ignore_range = True
+        got = []
+        L.fetch_parallel(self.url, self.dest, len(self.data), got.append, parts=4)
+        self.assertEqual(self.dest.read_bytes(), self.data)
+        self.assertEqual(sum(got), len(self.data))
 
 
 @unittest.skipIf(os.name == "nt", "o llama-server falso é um script com shebang")
