@@ -20,7 +20,7 @@ Status: ✅ feito · 🔄 em andamento · ⏳ pendente
 | E11 | Juiz olha a imagem (checklist com evidência + perguntas no `view_image`) | ✅ |
 | E12 | Geração de imagens (ComfyUI local) | ✅ |
 | E13 | Sandbox com Docker para `run_command` (opcional) | ⏳ |
-| E14–E20 | Prospecção de clientes (planilha de leads, modo prospecção, lote, rascunhos, envio, HUB, vigias): veja [docs/PLANO_PROSPECCAO.md](docs/PLANO_PROSPECCAO.md) | ⏳ |
+| E14–E20 | Prospecção de clientes (planilha de leads, modo prospecção, lote, rascunhos, envio, HUB, vigias): veja [docs/PLANO_PROSPECCAO.md](docs/PLANO_PROSPECCAO.md) (E14 ✅) | 🔄 |
 
 ---
 

@@ -326,6 +326,10 @@
     <label class="check"><input type="checkbox" id="safeSearch"> Busca segura (SafeSearch)</label>
     <p class="hint">Filtra conteúdo adulto nas buscas do agente (DuckDuckGo e Bing). Desmarcado, as buscas vêm sem filtro. Fica guardada no servidor e vale para todas as abas. <span id="safeMsg"></span></p>
   </div>
+  <div class="field">
+    <label class="check"><input type="checkbox" id="prospect"> Prospecção de clientes</label>
+    <p class="hint">O agente ganha as ferramentas salvar_lead e buscar_leads e recebe o catálogo da empresa. A planilha e o catálogo (<code>catalogo.md</code>, edite à mão) ficam em <code id="prospectDir">prospeccao/</code>, fora do alcance das outras ferramentas. <a href="/api/prospeccao/leads.csv" download="leads.csv" id="leadsCsv">Baixar planilha (CSV)</a> <span id="prospectMsg"></span></p>
+  </div>
   <h3>Amostragem</h3>
   <p>A amostragem controla a "criatividade" e a repetição do modelo. Campo vazio = não manda nada: vale o que o modelo já define. Fica guardada no servidor e vale para todas as abas.</p>
   <div class="presets">
@@ -865,6 +869,8 @@ async function loadSampling() {
     sampPresets = j.sampling_presets || sampPresets;
     fillSampling(j.sampling);
     $("safeSearch").checked = j.safe_search !== false;
+    $("prospect").checked = !!j.prospect;
+    if (j.prospeccao_dir) $("prospectDir").textContent = j.prospeccao_dir;
     fillImagegen(j.imagegen || {}, j.comfyui_url);
   } catch (e) { cfgMsg("Não foi possível carregar a amostragem: " + e.message, "bad"); return; }
   if ($("igEnabled").checked) imagegenCheck(true);       // lista os checkpoints sem atrapalhar quem só abriu o painel
@@ -921,6 +927,11 @@ $("safeSearch").addEventListener("change", async e => {
   const want = e.target.checked;
   try { const j = await api("PUT", "/api/settings", { safe_search: want }); e.target.checked = j.safe_search !== false; $("safeMsg").textContent = "Salvo."; }
   catch (err) { e.target.checked = !want; $("safeMsg").textContent = "Erro: " + err.message; }
+});
+$("prospect").addEventListener("change", async e => {
+  const want = e.target.checked;
+  try { const j = await api("PUT", "/api/settings", { prospect: want }); e.target.checked = !!j.prospect; $("prospectMsg").textContent = "Salvo."; }
+  catch (err) { e.target.checked = !want; $("prospectMsg").textContent = "Erro: " + err.message; }
 });
 $("cfgBtn").addEventListener("click", async () => { cfgMsg(""); igMsg(""); $("cfgDlg").showModal(); await loadSampling(); });
 $("cfgClose").addEventListener("click", () => $("cfgDlg").close());

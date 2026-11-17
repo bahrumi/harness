@@ -73,7 +73,7 @@ Arquivo local `prospeccao/leads.csv` (UTF-8 com BOM, separador `;`, abre direto 
 
 | # | Etapa | Status |
 |---|---|---|
-| E14 | Catálogo + planilha de leads (tools `salvar_lead` e `buscar_leads`) | ⏳ |
+| E14 | Catálogo + planilha de leads (tools `salvar_lead` e `buscar_leads`) | ✅ |
 | E15 | Modo Prospecção (perfil, roteiros por segmento, pontuação) | ⏳ |
 | E16 | Pesquisa em lote + Caixa de leads na interface | ⏳ |
 | E17 | Rascunhos de contato (e-mail e WhatsApp) | ⏳ |

@@ -73,6 +73,8 @@ profiles/Luna/model.txt         (opcional) modelo do Ollama que este perfil usa;
 | `project_notes` | anota um item curto no `AGENTS.md` da pasta (veja a seção AGENTS.md) | não |
 | `generate_image` | **cria** uma imagem no ComfyUI local a partir de um prompt em inglês e a mostra na conversa (só com a geração ligada no ⚙; veja [Geração de imagens](#geração-de-imagens-comfyui-local)) | não |
 | `run_command` | roda um comando de shell (timeout 60s; 300s com sudo) | **sim**, botão Permitir/Negar na UI |
+| `salvar_lead` | guarda um possível cliente na planilha de leads, sem duplicar (só com a prospecção ligada no ⚙; veja [Prospecção de clientes](#prospecção-de-clientes)) | não |
+| `buscar_leads` | procura na planilha de leads (só com a prospecção ligada) | não |
 
 ### Ferramentas de código
 
@@ -86,6 +88,20 @@ Um modelo pequeno que reescreve o arquivo inteiro com `write_file` a cada ajuste
 
 As tools de arquivo ficam restritas ao workspace (`./workspace`; numa sessão, à pasta da sessão). **`run_command` não é um sandbox:** o comando roda com as suas permissões e só começa no workspace. Por isso a confirmação vem ligada; só use `AUTO_APPROVE=1` dentro de um container/VM.
 - O `search` recusa regex com quantificador aninhado (`(a+)+`, `(.*)*`) e regex com mais de 300 caracteres. O `re` do Python não pode ser interrompido, e um padrão desses travaria a sessão com a CPU a 100%.
+
+## Prospecção de clientes
+
+Ligando **Prospecção de clientes** no painel ⚙ (guardado no servidor como `prospect` no `settings.json`; vem desligada), o agente passa a achar possíveis clientes e guardá-los numa planilha. O roteiro completo (etapas E14 a E20) está em [docs/PLANO_PROSPECCAO.md](docs/PLANO_PROSPECCAO.md).
+
+- **Pasta `prospeccao/`** (mude com `PROSPECCAO_DIR`; fora do git e fora do alcance de `read_file`, `list_dir`, `search` e das outras tools de arquivo):
+  - `leads.csv`: a planilha (UTF-8 com BOM, separador `;`: abre direto no LibreOffice, no Excel e no Google Planilhas). As colunas, os tipos (`escola`, `empresa`, `estudio`…), as ofertas (`curso`, `game_jam`, `desenvolvimento`, `site`, `arte`…) e as etapas (`lead` → `ganho`/`perdido`) são os mesmos do setor Comercial do HUB. O link **Baixar planilha (CSV)** no ⚙ baixa a planilha (`GET /api/prospeccao/leads.csv`).
+  - `catalogo.md`: o que a empresa vende, para quem e os preços de referência. É criado com um modelo na primeira vez; edite à mão. Entra no prompt (até 4000 caracteres) junto das regras da prospecção, como dado e não como regra.
+  - `hub_clientes.txt` (opcional): um nome por linha, os clientes que já estão no HUB. Um lead com o mesmo nome é recusado.
+- **`salvar_lead`** valida tudo pelo código: campos obrigatórios (`nome`, `tipo`, `cidade`, `oferta`, `oportunidade`, `fonte`), tipos e ofertas da lista (aceita acento e maiúscula: `Estúdio` vira `estudio`), e-mail, telefone brasileiro (guardado como `(16) 3384-0000`), UF e URLs (`@perfil` vira o link do Instagram). O `alcance` sai da cidade: `presencial` em Araraquara e região, `online` no resto.
+- **Sem duplicatas:** um lead com o mesmo domínio do site, o mesmo e-mail, o mesmo telefone ou o mesmo nome na mesma cidade não é criado; a tool responde `Já existia na planilha (L0012 …)` e só completa os campos que estavam vazios. Domínios genéricos (Gmail, Instagram, Linktree…) não contam.
+- **Fonte verificada:** a `fonte` tem de ser uma URL que veio de uma busca, de uma página aberta com sucesso pelo `fetch_url` ou da mensagem do usuário (a mesma ideia da trava de URLs de imagens). Assim o modelo não salva um lead inventado.
+- Células que começam com `=`, `+`, `-` ou `@` ganham um `'` na frente, para a planilha não executar fórmulas vindas de uma página.
+- Nenhuma saída de rede nova: a pesquisa usa o `web_search` e o `fetch_url` de sempre (pelo Tor, se ligado).
 
 ## Internet
 
@@ -411,7 +427,7 @@ O `history` do `POST /api/sessions` serve só para importar a conversa antiga do
 
 ## Configuração (variáveis de ambiente)
 
-`COMFYUI_URL` (`http://127.0.0.1:8188`; só loopback), `IMAGEGEN_WORKFLOW` (`./imagegen_workflow.json`), `OLLAMA_URL` (`http://localhost:11434`), `MODEL` (`qwen3:8b`), `NUM_CTX` (`8192`), `THINK` (`1`; `0` desliga o raciocínio), `WORKSPACE` (`./workspace`; também é onde nascem as pastas novas de sessão), `PROFILES_DIR` (`./profiles`), `SESSIONS_DIR` (`./sessions`), `AUTO_APPROVE` (`0`), `VALIDATOR_MODEL` (= `MODEL`), `WEB` (`1`), `SEARXNG_URL`, `TOR` (`1`; `0` deixa o modo Tor desligado por padrão), `TOR_SOCKS` (`127.0.0.1:9050`), `SETTINGS_FILE` (`./settings.json`: Tor e amostragem), `HOST`, `PORT`.
+`COMFYUI_URL` (`http://127.0.0.1:8188`; só loopback), `IMAGEGEN_WORKFLOW` (`./imagegen_workflow.json`), `OLLAMA_URL` (`http://localhost:11434`), `MODEL` (`qwen3:8b`), `NUM_CTX` (`8192`), `THINK` (`1`; `0` desliga o raciocínio), `WORKSPACE` (`./workspace`; também é onde nascem as pastas novas de sessão), `PROFILES_DIR` (`./profiles`), `SESSIONS_DIR` (`./sessions`), `AUTO_APPROVE` (`0`), `VALIDATOR_MODEL` (= `MODEL`), `WEB` (`1`), `SEARXNG_URL`, `TOR` (`1`; `0` deixa o modo Tor desligado por padrão), `TOR_SOCKS` (`127.0.0.1:9050`), `SETTINGS_FILE` (`./settings.json`: Tor e amostragem), `PROSPECCAO_DIR` (`./prospeccao`: planilha de leads e catálogo), `HOST`, `PORT`.
 
 `NUM_CTX` importa: o padrão do Ollama é 4096 tokens, pouco para loops de agente. Em 8 GB de VRAM, 12288 com o Qwen3 8B Q4 já joga parte do modelo na CPU (confira a coluna `PROCESSOR` do `ollama ps`, o ideal é `100% GPU`), por isso o padrão é 8192. Com `OLLAMA_FLASH_ATTENTION=1` e `OLLAMA_KV_CACHE_TYPE=q8_0` no serviço do Ollama dá para subir o contexto.
 

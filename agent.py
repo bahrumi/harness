@@ -19,6 +19,7 @@ import urllib.parse
 from pathlib import Path
 
 import agentsmd
+import prospeccao
 import web
 from context import (KEEP_THINKING_STEPS, _collect_actions, _last_user, action_label, action_outcome, attribute_tool_results,
                      compact_history, drop_images, estimate_tokens, fit_context, state_block, strip_echo, with_state,
@@ -130,13 +131,48 @@ GENERATE_IMAGE_TOOL = {"type": "function", "function": {
         "height": {"type": "integer", "description": "Altura em px, múltiplo de 64, de 512 a 1536 (padrão das configurações)"},
         "seed": {"type": "integer", "description": "Semente (opcional): repita para variar só o prompt"}}}}}
 
+# Prospecção de clientes (E14): só com a opção ligada no painel ⚙. A planilha fica fora do alcance das tools de arquivo.
+_LEAD_PROPS = {
+    "nome": {"type": "string", "description": "Nome da organização (escola, empresa, estúdio…)"},
+    "tipo": {"type": "string", "enum": list(prospeccao.TIPOS)},
+    "cidade": {"type": "string", "description": "Cidade (ou 'Online')"},
+    "uf": {"type": "string", "description": "Sigla do estado, ex.: SP"},
+    "oferta": {"type": "string", "enum": list(prospeccao.OFERTAS), "description": "O que dá para oferecer a ela"},
+    "publico": {"type": "string", "description": "infantil, adolescente, adulto e/ou corporativo"},
+    "segmento": {"type": "string", "description": "Ex.: escola particular de fundamental II, usina, estúdio indie"},
+    "oportunidade": {"type": "string", "description": "A oportunidade em poucas palavras, ex.: extracurricular de jogos 2027"},
+    "evidencia": {"type": "string", "description": "Uma frase: o que você viu na página que indica a oportunidade"},
+    "fonte": {"type": "string", "description": "URL da página onde viu os dados (de uma busca ou do fetch_url)"},
+    "site": {"type": "string"}, "email": {"type": "string"}, "telefone": {"type": "string"},
+    "whatsapp": {"type": "string"}, "instagram": {"type": "string"}, "linkedin": {"type": "string"},
+    "contato_nome": {"type": "string", "description": "Só se aparecer na página como contato institucional"},
+    "contato_cargo": {"type": "string"},
+    "obs": {"type": "string"}}
+PROSPECT_TOOLS = [
+    {"type": "function", "function": {
+        "name": "salvar_lead", "description": "Salva um possível cliente na planilha de leads (não duplica: se já "
+        "existir, só completa os campos vazios). Use só dados que você viu numa página; deixe vazio o que não achou.",
+        "parameters": {"type": "object", "required": list(prospeccao.REQUIRED), "properties": _LEAD_PROPS}}},
+    {"type": "function", "function": {
+        "name": "buscar_leads", "description": "Procura na planilha de leads (para não repetir quem já está lá).",
+        "parameters": {"type": "object", "properties": {
+            "texto": {"type": "string", "description": "Parte do nome, segmento, oportunidade, cidade ou site"},
+            "tipo": {"type": "string", "enum": list(prospeccao.TIPOS)},
+            "cidade": {"type": "string"},
+            "etapa": {"type": "string", "enum": list(prospeccao.ETAPAS)}}}}},
+]
+PROSPECT_NAMES = {"salvar_lead", "buscar_leads"}
+UNKNOWN_SOURCE_ERROR = ("Erro: a 'fonte' não veio de uma busca, de uma página aberta nem da mensagem do usuário. "
+                        "Abra a página do lead com fetch_url (ou use uma URL que a busca devolveu) e passe essa URL "
+                        "em 'fonte'.")
+
 NEEDS_APPROVAL = {"run_command"}
 WEB_TOOLS = {"web_search", "fetch_url", "search_images", "show_image", "view_image"}
 IMAGE_URL_TOOLS = {"show_image", "view_image"}          # só aceitam URLs conhecidas (de busca ou do usuário)
 SHIM_DIR = Path(__file__).parent / "bin"
 
 
-def available_tools(web_enabled: bool = True, vision: bool = False, imagegen: bool = False):
+def available_tools(web_enabled: bool = True, vision: bool = False, imagegen: bool = False, prospect: bool = False):
     """Tools oferecidas ao modelo. Com `vision` (o modelo vê imagens) e a internet ligada, entra o view_image, e o
     show_image deixa de dizer que o modelo não enxerga a imagem. Sem visão, a lista é a de sempre. Com `imagegen`
     (geração ligada nas configurações), entra o generate_image no fim."""
@@ -151,6 +187,8 @@ def available_tools(web_enabled: bool = True, vision: bool = False, imagegen: bo
         out.append(t)
     if imagegen:
         out.append(GENERATE_IMAGE_TOOL)
+    if prospect and leads_store() is not None:
+        out.extend(PROSPECT_TOOLS)
     return out
 
 
@@ -174,6 +212,8 @@ class ToolFormatError(Exception):
 # Dados privados do harness (histórico de TODAS as sessões, perfis, prompt). As tools de arquivo nunca os alcançam,
 # mesmo quando a pasta da sessão os contém (ex.: abrir a própria pasta do harness como sessão). O server.py preenche.
 protected_paths = lambda: []
+# A planilha de leads (prospeccao.Leads), ou None: sem ela as tools de prospecção não existem. O server.py preenche.
+leads_store = lambda: None
 # Endereço SOCKS do Tor para rodar run_command sob torsocks, ou None (comandos saem direto). O server.py preenche.
 torsocks_proxy = lambda: None
 
@@ -244,8 +284,13 @@ def run_tool(workspace: Path, name: str, args: dict, sudo_password=None) -> str:
         if name == "project_notes":
             # o caminho é sempre <pasta>/AGENTS.md, e passa pelas mesmas travas das outras tools de arquivo
             return agentsmd.add_note(_safe_path(workspace, agentsmd.FILENAME), args["section"], args["text"])
+        if name in PROSPECT_NAMES:
+            store = leads_store()
+            if store is None:
+                raise ToolError("a prospecção está desligada")
+            return store.save(args) if name == "salvar_lead" else store.search(args)
         raise ToolError(f"tool desconhecida: {name}")
-    except (ToolError, web.WebError, agentsmd.NotesError) as e:
+    except (ToolError, web.WebError, agentsmd.NotesError, prospeccao.LeadError) as e:
         return f"Erro: {e}"
     except (KeyError, TypeError):
         return "Erro: argumentos inválidos"
@@ -1047,7 +1092,7 @@ O texto abaixo define só o tom, o jeito de tratar o usuário, os trejeitos e as
 
 
 def system_prompt(workspace: Path, personality: str = None, now=None, template: str = None, vision: bool = False,
-                  imagegen=None) -> str:
+                  imagegen=None, prospect: str = "") -> str:
     """Prompt de sistema global (o padrão, ou `template` se o usuário personalizou) + a personalidade do perfil, se houver.
 
     {workspace} e {environment} são preenchidos pelo sistema. Se um prompt personalizado não tiver {environment}, o
@@ -1070,6 +1115,8 @@ def system_prompt(workspace: Path, personality: str = None, now=None, template: 
     if imagegen:            # "web": também há search_images; True sem internet
         text += "\n\n## Geração de imagens (anexado pelo sistema)\n" + \
             IMAGEGEN_RULES.format(web=IMAGEGEN_WEB if imagegen == "web" else "")
+    if prospect:
+        text += prospect
     try:
         text += agentsmd.prompt_section(_safe_path(workspace, agentsmd.FILENAME))   # lido a cada chamada; antes da personalidade
     except ToolError:
@@ -1251,6 +1298,12 @@ def tool_results(turn_msgs):
     return out
 
 
+def fetched_urls(msgs) -> set:
+    """URLs que o fetch_url abriu com sucesso: provam que a página existe (a 'fonte' de um lead pode ser uma delas)."""
+    return {norm_url(str(_call_args(c).get("url", ""))) for c, text in tool_results(msgs)
+            if c.get("function", {}).get("name") == "fetch_url" and action_outcome(text)[0]}
+
+
 def shown_images(content: str, turn_msgs, hidden=frozenset()) -> list:
     """URLs das imagens que o usuário vê neste pedido: as da resposta (Markdown) e as do show_image que deu certo,
     menos as do show_image já reprovadas numa conferência (`hidden`: a interface esconde essas figuras)."""
@@ -1401,9 +1454,14 @@ def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 2
     announced = set()                                  # reprovadas já avisadas numa conferência (a figura some da UI)
     after_review = False
     answer = ""                                        # a resposta final que o usuário está vendo
+    store = leads_store() if "salvar_lead" in offered else None
+    if "salvar_lead" in offered and store is None:
+        offered -= PROSPECT_NAMES
     base_system = system_prompt(workspace, personality, template=system_template, vision=vision,
-                                imagegen=("web" if "search_images" in offered else True) if "generate_image" in offered else None)
+                                imagegen=("web" if "search_images" in offered else True) if "generate_image" in offered else None,
+                                prospect=store.prompt_section() if store is not None else "")
     seen_urls = known_urls(history)                    # URLs de TODO o histórico (a compactação some com os resultados antigos)
+    fetched = fetched_urls(history)                    # páginas abertas com sucesso (valem como 'fonte' de lead)
     msgs = [{"role": "system", "content": base_system}, *compact_history(history)]
     request_text, trusted = "", set()
     if msgs[-1]["role"] == "user":
@@ -1632,6 +1690,8 @@ def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 2
                     result = f"Erro: {e}"
             elif name == "generate_image":
                 result = generate(args)
+            elif name == "salvar_lead" and norm_url(str(args.get("fonte") or "")) not in seen_urls | fetched:
+                result = UNKNOWN_SOURCE_ERROR
             else:
                 allowed, why, password = approve(name, args) if name in NEEDS_APPROVAL else (True, "", None)
                 if allowed:
@@ -1664,6 +1724,8 @@ def run_turn(history, stream, emit, approve, workspace: Path, max_steps: int = 2
             tool_msg = {"role": "tool", "tool_name": name, "content": result}
             add(tool_msg)
             seen_urls |= known_urls([tool_msg])
+            if name == "fetch_url" and ok:
+                fetched.add(norm_url(str(args.get("url", ""))))
         if stop:
             finish(*stop)
             return

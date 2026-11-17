@@ -57,7 +57,8 @@ def action_label(call: dict) -> str:
         return f"read_file {short(a.get('path'), 50)}:{a.get('start_line') or 1}-{a.get('end_line') or ''}"
     if name == "list_dir" and a.get("depth"):
         return f"list_dir {short(a.get('path') or '.', 50)} (depth {a.get('depth')})"
-    arg = short(a.get("command") or a.get("path") or a.get("query") or a.get("url") or a.get("section") or a.get("prompt") or "")
+    arg = short(a.get("command") or a.get("path") or a.get("query") or a.get("url") or a.get("section") or a.get("prompt")
+                or a.get("nome") or a.get("texto") or "")
     return f"{name} {arg}".strip()
 
 

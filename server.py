@@ -14,6 +14,7 @@ Sem dependências externas. Configuração por variáveis de ambiente:
   SESSIONS_DIR  pasta das sessões (histórico e pasta de cada conversa) (padrão: ./sessions)
   SYSTEM_PROMPT_FILE  prompt de sistema personalizado (padrão: ./system_prompt.md; sem o arquivo vale o padrão do projeto)
   SETTINGS_FILE configurações (Tor, amostragem) gravadas pela interface (padrão: ./settings.json)
+  PROSPECCAO_DIR planilha de leads e catálogo da prospecção de clientes (padrão: ./prospeccao)
   TOR           0 deixa o modo Tor desligado por padrão (padrão: 1, ligado; o settings.json vence)
   TOR_SOCKS     porta SOCKS do Tor     (padrão: 127.0.0.1:9050)
   COMFYUI_URL   ComfyUI local da geração de imagens; só loopback (padrão: http://127.0.0.1:8188)
@@ -39,6 +40,7 @@ from pathlib import Path
 
 import agentsmd
 import imagegen
+import prospeccao
 import web
 import agent as agent_module
 from agent import DEFAULT_SYSTEM_PROMPT, available_tools, run_turn, uses_sudo
@@ -64,12 +66,15 @@ INDEX = Path(__file__).parent / "static" / "index.html"
 PROFILES = Profiles(os.environ.get("PROFILES_DIR") or Path(__file__).parent / "profiles")
 SESSIONS = Sessions(os.environ.get("SESSIONS_DIR") or Path(__file__).parent / "sessions", WORKSPACE)
 SYSTEM_PROMPT = SystemPrompt(os.environ.get("SYSTEM_PROMPT_FILE") or Path(__file__).parent / "system_prompt.md")
+LEADS = prospeccao.Leads(os.environ.get("PROSPECCAO_DIR") or Path(__file__).parent / "prospeccao")
 SETTINGS = Settings(os.environ.get("SETTINGS_FILE") or Path(__file__).parent / "settings.json",
                     default_tor=os.environ.get("TOR", "1") != "0", socks=os.environ.get("TOR_SOCKS", "127.0.0.1:9050"))
 # Ganchos lidos na hora (os testes trocam esses objetos):
 # as tools de arquivo nunca alcançam os dados privados do harness (nem o settings.json, que desligaria o Tor)
 agent_module.protected_paths = lambda: [PROFILES.root, SESSIONS.root, SYSTEM_PROMPT.path, SETTINGS.path,
-                                        imagegen.WORKFLOW_FILE]
+                                        imagegen.WORKFLOW_FILE, LEADS.root]
+# a planilha de leads só existe para o agente com a prospecção ligada no painel ⚙
+agent_module.leads_store = lambda: LEADS if SETTINGS.prospect else None
 # o web.py (único ponto de saída) e o run_command seguem o modo Tor escolhido no servidor
 web.tor_enabled = lambda: SETTINGS.tor
 web.tor_socks = lambda: SETTINGS.socks
@@ -682,6 +687,15 @@ class Handler(BaseHTTPRequestHandler):
         except SessionError as e:
             self._session_error(e)
 
+    def _leads_csv(self):
+        try:
+            body = LEADS.csv_bytes()
+        except prospeccao.LeadError as e:
+            return self._send(400, json.dumps({"error": str(e)}).encode())
+        self._send(200, body, "text/csv; charset=utf-8",
+                   [("Content-Disposition", 'attachment; filename="leads.csv"'), ("Cache-Control", "no-store"),
+                    ("X-Content-Type-Options", "nosniff")])
+
     def do_GET(self):
         if not self._allowed():
             return
@@ -710,6 +724,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, json.dumps(web.tor_check()).encode())
         elif self.path == "/api/imagegen/check":
             self._imagegen_check()
+        elif self.path == "/api/prospeccao/leads.csv":
+            self._leads_csv()
         elif self.path == "/api/config":
             self._send(200, json.dumps({"model": MODEL, "workspace": str(WORKSPACE), "workspace_root": str(SESSIONS.workspace_root),
                                         "profiles_dir": str(PROFILES.root)}).encode())
@@ -800,7 +816,7 @@ class Handler(BaseHTTPRequestHandler):
     def _settings_json(self):
         return json.dumps({**SETTINGS.get(), "socks": SETTINGS.socks, "tor_reachable": web.tor_reachable(),
                            "sampling_presets": SAMPLING_PRESETS, "comfyui_url": imagegen.COMFYUI_URL,
-                           "web_env": WEB}).encode()
+                           "web_env": WEB, "prospeccao_dir": str(LEADS.root)}).encode()
 
     def _imagegen_check(self):
         """Botão "Testar conexão" do painel ⚙: o ComfyUI responde? Quais checkpoints ele tem? Só loopback."""
@@ -1028,7 +1044,7 @@ class Handler(BaseHTTPRequestHandler):
             # Geração de imagens (E12): a tool só existe com a opção ligada no painel ⚙.
             generate = image_generator(workspace, model, PROFILES.vision_model(profile), link) if SETTINGS.imagegen["enabled"] else None
             run_turn(history, ollama_stream(model, data.get("think"), SETTINGS.sampling, link), emit, approve, workspace,
-                     tools=available_tools(web_ok, describe is not None, generate is not None),
+                     tools=available_tools(web_ok, describe is not None, generate is not None, SETTINGS.prospect),
                      personality=PROFILES.personality(data.get("profile")), num_ctx=NUM_CTX,
                      system_template=SYSTEM_PROMPT.custom(), describe=describe, judge=judge, ask=ask, generate=generate)
         except (BrokenPipeError, ConnectionResetError, Disconnected):
