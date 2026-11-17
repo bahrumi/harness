@@ -49,6 +49,7 @@ const ICONS = {
   search: svg('<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>'),
   image: svg('<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="M21 16l-5-5-8 8"/>'),
   list: svg('<path d="M9 6h11M9 12h11M9 18h11M4 6h1M4 12h1M4 18h1"/>'),
+  chip: svg('<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>'),
 };
 const TOOL_ICONS = { bash: "terminal", read_file: "file", write_file: "pencil", edit_file: "pencil", list_dir: "folder",
   glob: "search", grep: "search", view_image: "image", screenshot: "image", browser_screenshot: "globe",
@@ -84,7 +85,8 @@ async function loadState() {
   const st = $("#ollama-status");
   if (state.info.ollama_error) {
     st.className = "ollama-status bad";
-    st.textContent = `${state.info.settings.backend === "openai" ? "Servidor" : "Ollama"} offline · harness ${state.info.version}`;
+    st.textContent = state.info.settings.backend === "local" ? `${state.info.ollama_error} · harness ${state.info.version}`
+      : `${state.info.settings.backend === "openai" ? "Servidor" : "Ollama"} offline · harness ${state.info.version}`;
     st.title = state.info.ollama_error;
   } else {
     st.className = "ollama-status ok";
@@ -99,7 +101,9 @@ async function loadState() {
 // modelo e modo ficam na própria caixa de mensagem
 function renderChips() {
   const s = state.info.settings;
-  $("#model-btn .v").textContent = s.model ? s.model.split("/").pop() : "escolher modelo";
+  const localName = s.backend === "local" && ((state.info.models || []).find((m) => m.name === s.local_model) || {}).label;
+  $("#model-btn .v").textContent = s.backend === "local" ? (localName || "escolher modelo")
+    : s.model ? s.model.split("/").pop() : "escolher modelo";
   $("#model-btn").title = `Modelo: ${s.model || "nenhum"}`;
   $("#mode-btn .v").textContent = MODE_NAMES[s.mode] || s.mode;
 }
@@ -926,6 +930,7 @@ document.addEventListener("dragleave", (e) => { if (!e.relatedTarget) box.classL
 document.addEventListener("drop", (e) => { e.preventDefault(); box.classList.remove("drag"); addFiles(e.dataTransfer.files); });
 
 $("#model-btn").onclick = (e) => {
+  if (state.info.settings.backend === "local") { openModels(); return; }
   const models = state.info.models || [];
   if (!models.length) { toast("Nenhum modelo instalado no Ollama. Rode: ollama pull <modelo>"); return; }
   const hint = (m) => {
@@ -988,6 +993,168 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+// ------------------------------------------------------------ modelos locais (llama.cpp)
+const models = { open: false, timer: null, data: null, autoUse: null };
+const num = (n) => (+n).toLocaleString("pt-BR", { maximumFractionDigits: 1 });
+const gb = (n) => `${(+n).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} GB`;
+const pct = (j) => (j && j.total ? Math.min(100, Math.round((j.done / j.total) * 100)) : 0);
+
+async function openModels() {
+  models.open = true;
+  $("#modal-models").classList.remove("hidden");
+  await refreshModels();
+}
+function closeModels() {
+  models.open = false;
+  clearTimeout(models.timer);
+}
+async function refreshModels(refreshHw = false) {
+  clearTimeout(models.timer);
+  if (!models.open) return;
+  try {
+    models.data = await api("/api/local" + (refreshHw ? "?refresh=1" : ""));
+  } catch (e) {
+    $("#models-body").innerHTML = `<div class="info">⚠ ${esc(e.message)}</div>`;
+    return;
+  }
+  await maybeAutoUse();
+  renderModels();
+  const busy = Object.values(models.data.jobs).some((j) => j.status === "running") || models.data.server.state === "starting";
+  models.timer = setTimeout(refreshModels, busy ? 1000 : 4000);
+}
+
+// "Baixar e usar": instala o llama.cpp se faltar, baixa o modelo e passa a usá-lo
+async function oneClick(id) {
+  try {
+    if (!models.data.llamacpp.exe) await api("/api/local/install", { body: {} });
+    const row = models.data.models.find((m) => m.id === id);
+    if (!row.downloaded) await api("/api/local/download", { body: { id } });
+    models.autoUse = id;
+    await refreshModels();
+  } catch (e) { toast(e.message, 6000); }
+}
+async function maybeAutoUse() {
+  const id = models.autoUse;
+  if (!id) return;
+  const d = models.data;
+  const jobs = [d.jobs["llama.cpp"], d.jobs[id]].filter(Boolean);
+  if (jobs.some((j) => j.status === "error" || j.status === "cancelled")) { models.autoUse = null; return; }
+  const row = d.models.find((m) => m.id === id);
+  if (row && row.downloaded && d.llamacpp.exe) {
+    models.autoUse = null;
+    await useModel(id, true);
+  }
+}
+async function useModel(id, quiet) {
+  try {
+    const r = await api("/api/local/use", { body: { id } });
+    state.info.settings = r.settings;
+    await loadState();
+    const row = models.data && models.data.models.find((m) => m.id === id);
+    toast(`Pronto: ${row ? row.name : id}. Ele carrega na memória quando você mandar a primeira mensagem.`, quiet ? 6000 : 4000);
+    if (models.open) refreshModels();
+  } catch (e) { toast(e.message, 6000); }
+}
+async function modelAction(act, id) {
+  try {
+    if (act === "use") return useModel(id);
+    if (act === "oneclick") return oneClick(id);
+    if (act === "delete" && !confirm("Apagar os arquivos deste modelo do disco?")) return;
+    if (act === "install") await api("/api/local/install", { body: {} });
+    else await api(`/api/local/${act}`, { body: { id } });
+    if (act === "delete") await loadState();
+    refreshModels();
+  } catch (e) { toast(e.message, 6000); }
+}
+
+function progressHtml(job, label) {
+  const sizes = job.total ? ` · ${gb(job.done / 1e9)} de ${gb(job.total / 1e9)}` : "";
+  return `<div class="progress"><div style="width:${pct(job)}%"></div></div>
+    <div class="prog-text">${esc(job.status_text || label)} ${pct(job)}%${sizes}</div>`;
+}
+
+function renderModels() {
+  const d = models.data;
+  const cur = state.info.settings.backend === "local" ? state.info.settings.local_model : null;
+  const inst = d.jobs["llama.cpp"];
+  let llama;
+  if (inst && inst.status === "running") llama = progressHtml(inst, "Instalando o llama.cpp…");
+  else if (d.llamacpp.exe) llama = `<span class="ok-dot"></span>llama.cpp ${d.llamacpp.tag ? esc(d.llamacpp.tag) : "do sistema"} instalado`;
+  else llama = `<span>llama.cpp não instalado.</span> <button class="primary sm" data-act="install">Instalar</button>`;
+  if (inst && inst.status === "error") llama += `<div class="err-text">Falhou: ${esc(inst.error)}</div>`;
+
+  const srv = d.server;
+  const srvText = { ready: "carregado e pronto", starting: "carregando na memória…", error: "erro ao carregar" }[srv.state];
+  const rec = d.models.find((m) => m.recommended);
+  let hero = "";
+  if (rec && !(rec.downloaded && cur === rec.id)) {
+    const job = d.jobs[rec.id];
+    const busy = job && job.status === "running";
+    hero = `<div class="hero">
+      <div class="hero-l"><div class="label">Recomendado para esta máquina</div>
+        <div class="hero-name">${esc(rec.name)}</div>
+        <div class="hero-sub">${[rec.note, `~${num(rec.speed)} tokens/s`, gb(rec.size_gb)].filter(Boolean).map(esc).join(" · ")}</div></div>
+      ${busy ? `<div class="hero-r">${progressHtml(job, "Baixando…")}</div>`
+        : `<button class="primary" data-act="${rec.downloaded ? "use" : "oneclick"}" data-id="${rec.id}">
+            ${rec.downloaded ? "Usar" : d.llamacpp.exe ? "Baixar e usar" : "Instalar e usar"}</button>`}
+    </div>`;
+  } else if (!rec) {
+    hero = `<div class="info">Nenhum modelo do catálogo cabe bem nesta máquina com ${state.info.settings.num_ctx.toLocaleString("pt-BR")} tokens de contexto. Diminua a janela de contexto em Configurações ou use um servidor de outra máquina.</div>`;
+  }
+
+  const row = (m) => {
+    const job = d.jobs[m.id];
+    const running = job && job.status === "running";
+    const badges = [
+      m.recommended && `<span class="badge acc">recomendado</span>`,
+      cur === m.id && `<span class="badge ok">em uso${srvText ? " · " + srvText : ""}</span>`,
+      m.downloaded && cur !== m.id && `<span class="badge">baixado</span>`,
+      m.active_b < m.params_b && `<span class="badge">MoE · ${m.active_b}B ativos</span>`,
+      m.vision && `<span class="badge">visão</span>`,
+    ].filter(Boolean).join("");
+    const verdictCls = { 0: "good", 1: "slow", 2: "bad", 3: "bad" }[m.tier];
+    const gpuPart = d.hardware.unified_memory || !d.hardware.vram_gb ? "" : ` · ${m.gpu_percent}% na GPU`;
+    const speed = m.fits ? `~${num(m.speed)} tokens/s${gpuPart}` : `precisa de ~${gb(m.need_gb)} de memória`;
+    let actions;
+    if (running) actions = `<button class="ghost sm" data-act="cancel" data-id="${m.id}">Cancelar</button>`;
+    else if (m.downloaded) actions = (cur === m.id ? "" : `<button class="primary sm" data-act="use" data-id="${m.id}">Usar</button>`) +
+      `<button class="ghost sm" data-act="delete" data-id="${m.id}" title="Apagar do disco">Apagar</button>`;
+    else actions = `<button class="ghost sm" data-act="download" data-id="${m.id}" ${m.disk_ok ? "" : "disabled title='Sem espaço em disco'"}>Baixar · ${gb(m.size_gb)}</button>`;
+    const err = job && job.status === "error" ? `<div class="err-text">${esc(job.error)}</div>` : "";
+    return `<div class="mrow ${cur === m.id ? "current" : ""}">
+      <div class="mrow-main">
+        <div class="mrow-title"><span class="mname">${esc(m.name)}</span>${badges}</div>
+        <div class="mrow-sub"><span class="verdict ${verdictCls}">${esc(m.verdict)}</span> · ${speed} · nota ${m.quality}${m.note ? " · " + esc(m.note) : ""}</div>
+        ${running ? progressHtml(job, "Baixando…") : ""}${err}
+      </div>
+      <div class="mrow-act">${actions}</div>
+    </div>`;
+  };
+  const fit = d.models.filter((m) => m.fits);
+  const nofit = d.models.filter((m) => !m.fits);
+  const srvErr = srv.state === "error" && srv.error ? `<details class="err-box"><summary>O llama-server não carregou o modelo (ver log)</summary><pre>${esc(srv.error)}</pre></details>` : "";
+  $("#models-body").innerHTML = `
+    <div class="hw"><div><div class="label">Sua máquina</div><div class="hw-text">${esc(d.hardware_text)}</div></div>
+      <button class="link" data-act="rescan">detectar de novo</button></div>
+    <div class="llama">${llama}</div>
+    ${hero}${srvErr}
+    <div class="label">Modelos que cabem (o melhor para esta máquina primeiro)</div>
+    <div class="mlist">${fit.map(row).join("") || `<div class="info">Nenhum.</div>`}</div>
+    ${nofit.length ? `<details class="nofit"><summary>Não cabem nesta máquina (${nofit.length})</summary><div class="mlist">${nofit.map(row).join("")}</div></details>` : ""}`;
+  $("#models-foot").textContent = `Arquivos em ${d.models_dir}. Velocidades são estimativas.`;
+}
+
+$("#models-body").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-act]");
+  if (!b) return;
+  if (b.dataset.act === "rescan") { refreshModels(true); return; }
+  modelAction(b.dataset.act, b.dataset.id);
+});
+$$("#modal-models .close").forEach((b) => b.addEventListener("click", closeModels));
+$("#modal-models").addEventListener("mousedown", (e) => { if (e.target.id === "modal-models") closeModels(); });
+$("#open-models").onclick = openModels;
+$("#settings-open-models").onclick = () => { $("#modal-settings").classList.add("hidden"); openModels(); };
+
 // ------------------------------------------------------------ início
 (async function init() {
   try {
@@ -1001,6 +1168,8 @@ document.addEventListener("keydown", (e) => {
   if (last && state.sessions.some((s) => s.id === last)) await openSession(last);
   else if (state.sessions.length) await openSession(state.sessions[0].id);
   else await newSession();
-  if (!state.info.settings.model) setTimeout(openSettings, 400);
+  const st0 = state.info.settings;
+  if (st0.backend === "local" && (!st0.local_model || state.info.ollama_error)) setTimeout(openModels, 400);
+  else if (st0.backend !== "local" && !st0.model) setTimeout(openSettings, 400);
   setInterval(() => { if (!document.hidden) loadSessions().catch(() => {}); }, 15000);
 })();

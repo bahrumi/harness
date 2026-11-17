@@ -29,19 +29,27 @@ def main():
         print(f"Não consegui abrir a porta {args.port}: {e}\nTente: --port {args.port + 1}")
         sys.exit(1)
     atexit.register(app.processes.kill_all)
+    atexit.register(app.local.stop)
     if app.imported:
         print(f"  {len(app.imported)} conversa(s) do harness antigo importada(s) (a pasta sessions/ original não foi alterada)")
 
     url = f"http://{'127.0.0.1' if args.host in ('0.0.0.0', '::') else args.host}:{args.port}"
     print(f"Harness {__version__}")
-    try:
-        client = app.ollama()
-        v = client.version()
-        print(f"  {client.name} ({v}) em {getattr(client, 'base', app.settings['ollama_url'])}")
+    if app.settings["backend"] == "local":
+        from .hardware import summary
         app.pick_default_model()
-        print(f"  Modelo: {app.settings['model'] or '(nenhum instalado — rode: ollama pull <modelo>)'}")
-    except OllamaError as e:
-        print(f"  AVISO: {e}\n  Inicie o Ollama (ollama serve) ou o seu servidor, ou ajuste a URL em Configurações.")
+        print(f"  Máquina: {summary(app.local.hardware())}")
+        print(f"  llama.cpp: {app.local.llama_server() or 'não instalado (a interface instala)'}")
+        print(f"  Modelo: {app.settings['local_model'] or '(nenhum baixado: abra Modelos na interface)'}")
+    else:
+        try:
+            client = app.ollama()
+            v = client.version()
+            print(f"  {client.name} ({v}) em {getattr(client, 'base', app.settings['ollama_url'])}")
+            app.pick_default_model()
+            print(f"  Modelo: {app.settings['model'] or '(nenhum instalado — rode: ollama pull <modelo>)'}")
+        except OllamaError as e:
+            print(f"  AVISO: {e}\n  Inicie o Ollama (ollama serve) ou o seu servidor, ou ajuste a URL em Configurações.")
     print(f"  Interface: {url}\n  Ctrl+C para sair.")
     app.compact_on_start()
 
@@ -53,6 +61,7 @@ def main():
         print("\nencerrando…")
     finally:
         app.processes.kill_all()
+        app.local.stop()
         server.server_close()
 
 

@@ -77,7 +77,7 @@ class Base(unittest.TestCase):
             self.make_legacy()
         self.fake = FakeOllama(context_length=16384)
         self.app = App(root / "data", legacy_dir=self.legacy_dir if self.legacy else None)
-        self.app.settings.update({"ollama_url": self.fake.url, "model": "fake:latest", "workdir": str(self.work),
+        self.app.settings.update({"backend": "ollama", "ollama_url": self.fake.url, "model": "fake:latest", "workdir": str(self.work),
                                   "mode": "auto", "num_ctx": 65536})
         self.server, _ = make_server("127.0.0.1", 0, self.app)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()

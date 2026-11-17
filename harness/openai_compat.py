@@ -211,6 +211,11 @@ class OpenAICompat:
 def make_client(settings):
     """Cliente do backend escolhido nas configurações ("ollama" ou "openai")."""
     from .ollama import Ollama
+    if settings.get("backend") == "local":
+        from . import local
+        client = OpenAICompat(local.MANAGER.url() if local.MANAGER else "http://127.0.0.1:1/v1")
+        client.name = "llama.cpp"
+        return client
     if settings.get("backend") == "openai":
         return OpenAICompat(settings.get("openai_url") or "http://127.0.0.1:8080/v1", settings.get("openai_key") or "")
     return Ollama(settings["ollama_url"])

@@ -32,7 +32,7 @@ class LoopTests(unittest.TestCase):
         self.work.mkdir()
         self.fake = FakeOllama()
         self.app = App(Path(self.tmp.name) / "data", legacy_dir=None)
-        self.app.settings.update({"ollama_url": self.fake.url, "model": "fake:latest", "workdir": str(self.work), "mode": "auto"})
+        self.app.settings.update({"backend": "ollama", "ollama_url": self.fake.url, "model": "fake:latest", "workdir": str(self.work), "mode": "auto"})
 
     def tearDown(self):
         self.fake.close()

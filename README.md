@@ -1,25 +1,19 @@
 # Harness
 
-Agente de código local, no estilo do Claude Code, para modelos rodando no **Ollama**. Ele roda comandos no
-terminal, lê, cria e edita arquivos, busca no código, vê imagens, tira print da tela e de páginas web,
-pesquisa na internet e trabalha em loop até terminar a tarefa. Tudo acontece numa interface web local.
+Agente de código local, no estilo do Claude Code, que roda modelos abertos **no seu computador**. Ele roda comandos
+no terminal, lê, cria e edita arquivos, busca no código, vê imagens, tira print da tela e de páginas web, pesquisa
+na internet e trabalha em loop até terminar a tarefa. Tudo acontece numa interface web local.
+
+Não precisa instalar mais nada: o harness detecta a sua máquina (GPU, memória de vídeo, RAM), recomenda o melhor
+modelo que roda bem nela, instala o [llama.cpp](https://github.com/ggml-org/llama.cpp) e baixa o modelo. Quem já usa
+o **Ollama** ou outro servidor pode continuar usando.
 
 O núcleo usa só a biblioteca padrão do Python. As dependências opcionais servem para o print da tela e o
 navegador.
 
 ## Começo rápido
 
-1. Instale o [Ollama](https://ollama.com) e baixe um modelo com **tools** (de preferência com **visão**):
-
-   ```bash
-   ollama pull <modelo>      # ex.: o Qwen de ~35B que você está baixando
-   ollama show <modelo>      # confira se aparece "tools" (e "vision") em Capabilities
-   ```
-
-   Qualquer modelo que mostre `tools` em `ollama show <modelo>` funciona. O harness escolhe sozinho um modelo
-   instalado com tools (prefere os Qwen), e dá para trocar no topo da interface.
-
-2. Clone e rode:
+1. Clone e rode:
 
    ```bash
    git clone https://github.com/neverevis/harness
@@ -28,6 +22,10 @@ navegador.
    ```
 
    No **Windows**, dê dois cliques em `run.bat`. No **macOS**, `./run.sh` ou dois cliques em `run.command`.
+
+2. A tela **Modelos** abre sozinha, mostrando a sua máquina e os modelos em ordem: o recomendado no topo.
+   Clique em **Instalar e usar**. O harness baixa o llama.cpp certo para o seu sistema (CUDA na NVIDIA, Vulkan na
+   AMD/Intel, Metal no Mac) e o modelo, e o carrega quando você mandar a primeira mensagem.
 
 Na primeira vez o script cria um ambiente Python em `.venv` e instala o `mss` e o `Pillow`. Depois ele abre
 <http://127.0.0.1:8765> no navegador.
@@ -135,7 +133,29 @@ iniciar, toda conversa que já passou do limite de resumo é **resumida em segun
 que o Ollama responder. Com isso dá para continuar um projeto cuja conversa tinha estourado o contexto: abra a
 conversa e peça para continuar.
 
-## Outros servidores de modelo (llama.cpp, LM Studio, vLLM)
+## Modelos locais
+
+A tela **Modelos** (barra lateral, ou o nome do modelo na caixa de mensagem) mostra:
+
+- **a sua máquina**, detectada sem instalar nada: GPU e memória de vídeo (`nvidia-smi` na NVIDIA, o registro do
+  Windows ou o `/sys` do Linux na AMD/Intel, memória unificada no Mac), RAM e espaço em disco;
+- **os modelos do catálogo** (`harness/catalog.py`), cada um com a velocidade estimada nesta máquina, quanto dele
+  fica na GPU e uma nota de qualidade como agente. Os que rodam bem vêm primeiro, do melhor para o pior; os lentos e
+  os que não cabem ficam no fim;
+- botões para **baixar** (com retomada: se a internet cair, continua de onde parou), **usar** e **apagar**.
+
+Os arquivos ficam em `data/models/` e o llama.cpp em `data/llamacpp/`. O harness inicia o `llama-server` sozinho
+quando chega a primeira mensagem e o troca quando você muda de modelo ou de janela de contexto. A divisão entre
+GPU e RAM fica com o `--fit` do próprio llama.cpp, que preenche a VRAM e manda o resto (primeiro os especialistas
+dos modelos MoE) para a RAM. É isso que deixa uma GPU de 8-16 GB rodar um modelo MoE de 35B.
+
+Em Configurações dá para apontar um `llama-server` próprio e passar opções extras (ex.: `--rpc` para usar GPUs de
+outras máquinas). O catálogo e as notas refletem os modelos de novembro de 2026; edite `harness/catalog.py` quando
+sair modelo melhor.
+
+## Outros servidores de modelo (Ollama, LM Studio, vLLM)
+
+Instalações de antes desta versão continuam no **Ollama**. Para mudar, use Configurações → Servidor do modelo.
 
 Além do Ollama, o harness fala com qualquer servidor com API compatível com OpenAI (`/v1/chat/completions` com
 tools): o `llama-server` do llama.cpp, LM Studio, vLLM, LocalAI, Jan. Em Configurações, escolha **Servidor do
@@ -215,6 +235,9 @@ harness/
   ollama.py     cliente do /api/chat, /api/tags, /api/show
   openai_compat.py  cliente de servidores compatíveis com OpenAI (llama.cpp, LM Studio, vLLM)
   focus.py      foco no objetivo: lembretes, verificação antes de encerrar
+  local.py      modo local: instala o llama.cpp, baixa modelos e roda o llama-server
+  hardware.py   detecção de GPU, VRAM, RAM e sistema
+  catalog.py    catálogo de modelos e a recomendação para a máquina
   sessions.py   conversas em disco + estado ao vivo
   prompt.py     prompt de sistema (ambiente + AGENTS.md)
   config.py     configurações

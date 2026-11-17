@@ -10,6 +10,7 @@ from pathlib import Path
 
 from . import compact as C
 from . import focus as F
+from . import local as L
 from . import small as S
 from . import tools as T
 from .ollama import OllamaError
@@ -349,6 +350,16 @@ class Runner:
 
     def _prepare(self, compact_only=False):
         s, st = self.session, self.settings
+        if st.get("backend") == "local":
+            # modo local: o harness liga o llama-server com o modelo escolhido (ou troca, se mudou)
+            if not L.MANAGER:
+                raise OllamaError("o gerenciador de modelos locais não foi iniciado")
+            try:
+                L.MANAGER.ensure_running(st.get("local_model"), int(st["num_ctx"]), self.stop_event,
+                                         lambda text: s.emit("status", running=True, text=text))
+            except L.LocalError as e:
+                raise OllamaError(str(e)) from None
+            st["model"] = st.get("local_model")
         model = st.get("model")
         if not model:
             raise OllamaError("nenhum modelo escolhido. Abra Configurações e selecione um modelo do Ollama.")

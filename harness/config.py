@@ -25,7 +25,10 @@ def _default_ollama_url():
 
 
 DEFAULTS = {
-    "backend": "ollama",  # ollama | openai (llama.cpp llama-server, LM Studio, vLLM...)
+    "backend": "local",  # local (llama.cpp gerenciado pelo harness) | ollama | openai (servidor já rodando)
+    "local_model": "",  # id do catálogo (harness/catalog.py) usado no modo local
+    "llama_server": "",  # caminho de um llama-server próprio (vazio = o instalado pelo harness ou o do PATH)
+    "llama_args": "",  # opções extras para o llama-server (ex.: --rpc 192.168.0.20:50052)
     "ollama_url": _default_ollama_url(),
     "openai_url": "http://127.0.0.1:8080/v1",  # servidor compatível com OpenAI
     "openai_key": "",  # chave, se o servidor pedir (a maioria dos locais não pede)
@@ -78,6 +81,8 @@ class Settings:
             try:
                 saved = json.loads(self.path.read_text(encoding="utf-8"))
                 self._data.update({k: v for k, v in saved.items() if k in DEFAULTS})
+                if "backend" not in saved:
+                    self._data["backend"] = "ollama"  # instalação de antes do modo local: continua no Ollama
             except (OSError, ValueError):
                 pass
 
@@ -105,7 +110,7 @@ class Settings:
                 if not p.is_dir():
                     raise ValueError(f"pasta não existe: {p}")
                 value = str(p.resolve())
-            if key == "backend" and value not in ("ollama", "openai"):
+            if key == "backend" and value not in ("local", "ollama", "openai"):
                 raise ValueError(f"backend inválido: {value}")
             if key in ("ollama_url", "openai_url"):
                 value = str(value).rstrip("/")
