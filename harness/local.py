@@ -206,6 +206,128 @@ def fetch(url, dest, on_bytes=None, cancel=None):
     part.replace(dest)
 
 
+PARALLEL = 8  # conexões simultâneas por arquivo grande
+PARALLEL_MIN = 64 << 20  # arquivos menores que isso vão por uma conexão só
+SEGMENT_MIN = 8 << 20  # pedaço mínimo por conexão
+CHUNK = 1 << 20  # bytes por leitura
+
+
+class _NoRange(Exception):
+    """O servidor ignorou o pedido de um pedaço do arquivo (respondeu o arquivo inteiro)."""
+
+
+def partial_done(dest):
+    """Bytes já baixados de um download interrompido de dest (em uma ou em várias conexões)."""
+    dest = Path(dest)
+    part, state = dest.with_name(dest.name + ".part"), dest.with_name(dest.name + ".part.json")
+    try:
+        st = json.loads(state.read_text("utf-8"))
+        return st.get("prefix", 0) + sum(seg[2] for seg in st["segments"])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    try:
+        return part.stat().st_size
+    except OSError:
+        return 0
+
+
+def fetch_parallel(url, dest, size, on_bytes=None, cancel=None, parts=PARALLEL):
+    """Baixa um arquivo grande em `parts` pedaços ao mesmo tempo, cada um pela sua conexão.
+
+    Servidores como o do Hugging Face limitam a velocidade de cada conexão; com várias, o download chega perto da
+    velocidade da internet. O progresso de cada pedaço fica em <arquivo>.part.json, então dá para continuar depois
+    de uma queda. Um .part antigo, de uma conexão só, é aproveitado como o começo do arquivo."""
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part, state_path = dest.with_name(dest.name + ".part"), dest.with_name(dest.name + ".part.json")
+    state = None
+    try:
+        state = json.loads(state_path.read_text("utf-8"))
+        if state.get("size") != size or not part.exists():
+            state = None
+    except (OSError, ValueError):
+        pass
+    if state is None:
+        prefix = min(part.stat().st_size, size) if part.exists() else 0  # .part de uma conexão só
+        rest = size - prefix
+        n = max(1, min(parts, rest // SEGMENT_MIN or 1))
+        step = -(-rest // n) if rest else 0
+        segs = [[prefix + i * step, min(prefix + (i + 1) * step, size) - 1, 0] for i in range(n) if prefix + i * step < size]
+        state = {"size": size, "prefix": prefix, "segments": segs}
+        with open(part, "ab") as f:
+            f.truncate(size)
+        state_path.write_text(json.dumps(state), "utf-8")
+    lock = threading.Lock()
+    errors = []
+    last_save = [time.time()]
+
+    def save(force=False):
+        with lock:
+            if force or time.time() - last_save[0] > 2:
+                last_save[0] = time.time()
+                state_path.write_text(json.dumps(state), "utf-8")
+
+    def worker(seg):
+        tries = 0
+        while seg[2] < seg[1] - seg[0] + 1:
+            if cancel is not None and cancel.is_set():
+                return
+            start = seg[0] + seg[2]
+            before = seg[2]
+            try:
+                resp = _urlopen(_request(url, {"Range": f"bytes={start}-{seg[1]}"}), 60)
+                with resp, open(part, "r+b") as f:
+                    if resp.status != 206:
+                        raise _NoRange()
+                    f.seek(start)
+                    while seg[2] < seg[1] - seg[0] + 1:
+                        if cancel is not None and cancel.is_set():
+                            return
+                        chunk = resp.read(min(CHUNK, seg[1] - seg[0] + 1 - seg[2]))
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        with lock:
+                            seg[2] += len(chunk)
+                        if on_bytes:
+                            on_bytes(len(chunk))
+                        save()
+                if seg[2] == before:  # a conexão fechou sem entregar nada: conta como falha
+                    raise LocalError("o servidor fechou a conexão sem enviar dados")
+                tries = 0
+            except _NoRange:
+                errors.append(_NoRange())
+                return
+            except (urllib.error.URLError, OSError, http.client.HTTPException, LocalError) as e:
+                tries += 1
+                if tries > 4:
+                    errors.append(LocalError(f"a conexão caiu durante o download ({e}); tente de novo para continuar"))
+                    return
+                time.sleep(min(2 ** tries, 10))
+
+    threads = [threading.Thread(target=worker, args=(s,), daemon=True) for s in state["segments"]]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    save(force=True)
+    if cancel is not None and cancel.is_set():
+        raise LocalError("cancelado")
+    if any(isinstance(e, _NoRange) for e in errors):
+        # o servidor não entrega pedaços: recomeça por uma conexão só
+        for p in (part, state_path):
+            p.unlink(missing_ok=True)
+        if on_bytes:
+            on_bytes(-sum(s[2] for s in state["segments"]) - state.get("prefix", 0))
+        return fetch(url, dest, on_bytes, cancel)
+    if errors:
+        raise errors[0]
+    if any(s[2] != s[1] - s[0] + 1 for s in state["segments"]):
+        raise LocalError("o download ficou incompleto; tente de novo para continuar de onde parou")
+    state_path.unlink(missing_ok=True)
+    part.replace(dest)
+
+
 def model_files(model, tree):
     """Do conteúdo do repositório (lista do /tree), os arquivos a baixar: o GGUF (ou as partes dele) do primeiro
     quant disponível da lista do catálogo e, se o modelo tem visão, o mmproj F16."""
@@ -358,15 +480,17 @@ class LocalManager:
         if disk < job["total"] - self._partial_bytes(model["id"]) + (1 << 30):
             raise LocalError(f"espaço em disco insuficiente: precisa de {job['total'] / 1e9:.1f} GB")
         d = self.model_dir(model["id"])
-        for path, _ in files:
+        for path, size in files:
             target = d / Path(path).name
             if target.is_file():
                 self._add(job, target.stat().st_size)
                 continue
-            part = target.with_name(target.name + ".part")
-            if part.exists():
-                self._add(job, part.stat().st_size)
-            fetch(f"{HF_URL}/{model['repo']}/resolve/main/{path}", target, lambda b: self._add(job, b), job["cancel"])
+            self._add(job, partial_done(target))
+            url = f"{HF_URL}/{model['repo']}/resolve/main/{path}"
+            if size >= PARALLEL_MIN:
+                fetch_parallel(url, target, size, lambda b: self._add(job, b), job["cancel"])
+            else:
+                fetch(url, target, lambda b: self._add(job, b), job["cancel"])
         main = [Path(p).name for p, _ in files if "mmproj" not in p.lower()]
         mmproj = next((Path(p).name for p, _ in files if "mmproj" in p.lower()), None)
         (d / "model.json").write_text(json.dumps({"id": model["id"], "repo": model["repo"], "files": main +
@@ -374,8 +498,12 @@ class LocalManager:
                                                   "ts": time.time()}), "utf-8")
 
     def _partial_bytes(self, mid):
+        """Bytes já no disco deste modelo (arquivos completos e downloads interrompidos)."""
         d = self.model_dir(mid)
-        return sum(f.stat().st_size for f in d.glob("*")) if d.exists() else 0
+        if not d.exists():
+            return 0
+        done = sum(f.stat().st_size for f in d.glob("*.gguf"))
+        return done + sum(partial_done(f.with_name(f.name[:-5])) for f in d.glob("*.gguf.part"))
 
     def delete(self, mid):
         if self.server.get("model") == mid:
