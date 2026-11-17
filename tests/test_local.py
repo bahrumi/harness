@@ -57,7 +57,7 @@ class PickReleaseTests(unittest.TestCase):
         releases = [
             {"tag_name": "b9002", "assets": [{"name": "cudart-llama-bin-win-cuda-12.4-x64.zip"}]},  # recém-criada
             {"tag_name": "b9001", "draft": True, "assets": [{"name": "llama-b9001-bin-macos-arm64.tar.gz"}]},
-            {"tag_name": "b9000", "assets": [{"name": n} for n in RELEASE]},
+            {"tag_name": "b9000", "prerelease": True, "assets": [{"name": n} for n in RELEASE]},  # como no GitHub
         ]
         tag, assets, options = L.pick_release(releases, mac)
         self.assertEqual((tag, options), ("b9000", [["llama-b9000-bin-macos-arm64.tar.gz"]]))
