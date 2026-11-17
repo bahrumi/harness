@@ -994,7 +994,7 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ------------------------------------------------------------ modelos locais (llama.cpp)
-const models = { open: false, timer: null, data: null, autoUse: null };
+const models = { open: false, timer: null, data: null, autoUse: null, expanded: {} };
 const num = (n) => (+n).toLocaleString("pt-BR", { maximumFractionDigits: 1 });
 const gb = (n) => `${(+n).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} GB`;
 const pct = (j) => (j && j.total ? Math.min(100, Math.round((j.done / j.total) * 100)) : 0);
@@ -1132,18 +1132,25 @@ function renderModels() {
   };
   const fit = d.models.filter((m) => m.fits);
   const nofit = d.models.filter((m) => !m.fits);
-  const srvErr = srv.state === "error" && srv.error ? `<details class="err-box"><summary>O llama-server não carregou o modelo (ver log)</summary><pre>${esc(srv.error)}</pre></details>` : "";
-  $("#models-body").innerHTML = `
+  const srvErr = srv.state === "error" && srv.error ? `<details class="err-box" data-key="log" ${models.expanded.log ? "open" : ""}><summary>O llama-server não carregou o modelo (ver log)</summary><pre>${esc(srv.error)}</pre></details>` : "";
+  const body = $("#models-body");
+  const scroll = body.scrollTop;
+  body.innerHTML = `
     <div class="hw"><div><div class="label">Sua máquina</div><div class="hw-text">${esc(d.hardware_text)}</div></div>
       <button class="link" data-act="rescan">detectar de novo</button></div>
     <div class="llama">${llama}</div>
     ${hero}${srvErr}
     <div class="label">Modelos que cabem (o melhor para esta máquina primeiro)</div>
     <div class="mlist">${fit.map(row).join("") || `<div class="info">Nenhum.</div>`}</div>
-    ${nofit.length ? `<details class="nofit"><summary>Não cabem nesta máquina (${nofit.length})</summary><div class="mlist">${nofit.map(row).join("")}</div></details>` : ""}`;
+    ${nofit.length ? `<details class="nofit" data-key="nofit" ${models.expanded.nofit ? "open" : ""}><summary>Não cabem nesta máquina (${nofit.length})</summary><div class="mlist">${nofit.map(row).join("")}</div></details>` : ""}`;
+  body.scrollTop = scroll;
   $("#models-foot").textContent = `Arquivos em ${d.models_dir}. Velocidades são estimativas.`;
 }
 
+// a tela se redesenha sozinha: lembra o que a pessoa abriu e onde estava rolando
+$("#models-body").addEventListener("toggle", (e) => {
+  if (e.target.dataset && e.target.dataset.key) models.expanded[e.target.dataset.key] = e.target.open;
+}, true);
 $("#models-body").addEventListener("click", (e) => {
   const b = e.target.closest("[data-act]");
   if (!b) return;
