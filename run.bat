@@ -16,7 +16,12 @@ if not exist ".venv\Scripts\python.exe" (
   echo Criando ambiente Python em .venv ^(so na primeira vez^)...
   %PY% -m venv .venv || (echo Falha ao criar o venv & pause & exit /b 1)
   ".venv\Scripts\python.exe" -m pip install -q --upgrade pip >nul 2>nul
-  ".venv\Scripts\python.exe" -m pip install -q -r requirements.txt || echo Aviso: dependencias opcionais nao instaladas.
+)
+
+rem instala (ou atualiza) as dependencias quando o requirements.txt muda
+fc /b requirements.txt .venv\requirements.installed >nul 2>nul
+if errorlevel 1 (
+  ".venv\Scripts\python.exe" -m pip install -q -r requirements.txt && copy /y requirements.txt .venv\requirements.installed >nul || echo Aviso: dependencias opcionais nao instaladas.
 )
 
 if "%HARNESS_BROWSER%"=="1" (

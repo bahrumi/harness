@@ -24,7 +24,15 @@ if [ ! -x .venv/bin/python ]; then
     exec "$PY" -m harness "$@"
   fi
   .venv/bin/python -m pip install -q --upgrade pip >/dev/null 2>&1 || true
-  .venv/bin/python -m pip install -q -r requirements.txt || echo "Aviso: dependências opcionais não instaladas; o harness funciona sem elas."
+fi
+
+# instala (ou atualiza) as dependências quando o requirements.txt muda
+if ! cmp -s requirements.txt .venv/requirements.installed; then
+  if .venv/bin/python -m pip install -q -r requirements.txt; then
+    cp requirements.txt .venv/requirements.installed
+  else
+    echo "Aviso: dependências opcionais não instaladas; o harness funciona sem elas."
+  fi
 fi
 
 if [ "${HARNESS_BROWSER:-0}" = "1" ] && ! .venv/bin/python -c 'import playwright' 2>/dev/null; then
