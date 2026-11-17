@@ -9,6 +9,7 @@ import uuid
 from pathlib import Path
 
 from . import compact as C
+from . import focus as F
 from . import small as S
 from . import tools as T
 from .ollama import Ollama, OllamaError
@@ -172,6 +173,10 @@ def build_messages(session, system_prompt, settings, vision, trim=True):
         return out, dropped
 
     stale = S.stale_reads(stored, start)
+    goal_i = next((i for i in range(len(stored) - 1, -1, -1) if stored[i].get("role") == "user"
+                   and not stored[i].get("_auto") and not (stored[i].get("content") or "").startswith("[harness]")),
+                  None)
+    goal_msg = None
     msgs = []
     pending_imgs, pending_names = [], []
 
@@ -200,6 +205,8 @@ def build_messages(session, system_prompt, settings, vision, trim=True):
                 msg["images"] = imgs
             if dropped:
                 msg["content"] += f"\n[{dropped} image(s) attached here were removed from context to save space]"
+            if i == goal_i:
+                goal_msg = msg
             msgs.append(msg)
         elif role == "assistant":
             msg = {"role": "assistant", "content": m.get("content", "")}
@@ -254,8 +261,14 @@ def build_messages(session, system_prompt, settings, vision, trim=True):
             break
         msgs = msgs[cut:]
         trimmed = True
-    if trimmed:
-        msgs.insert(0, {"role": "user", "content": "[Note: older parts of this conversation were trimmed to fit the context window.]"})
+    pin = ""
+    if goal_i is not None and not any(m is goal_msg for m in msgs):
+        # o pedido atual saiu do contexto (cortado ou resumido): sem ele o modelo esquece o que estava fazendo
+        goal = F.goal_text(stored, 3000)
+        pin = f"\n\n[The user's current request, kept by the harness so it is not lost:]\n{goal}"
+    if trimmed or pin:
+        note = "[Note: older parts of this conversation were trimmed to fit the context window.]" if trimmed else ""
+        msgs.insert(0, {"role": "user", "content": (note + pin).strip()})
         msgs.insert(1, {"role": "assistant", "content": "Understood."})
     return [sys_msg] + msgs
 
@@ -350,7 +363,7 @@ class Runner:
                 workdir = Path(st["workdir"])  # só resumir: a pasta não importa
             else:
                 raise OllamaError(f"a pasta de trabalho não existe: {workdir}. Troque no 📁 do topo.")
-        mode = st["mode"]
+        mode = self.settings_obj["mode"]
         tools = T.available_tools(vision, st.get("internet", True), mode)
         system_prompt = build_system_prompt(str(workdir), tools, mode, st.get("extra_prompt", ""))
         return client, model, caps, vision, workdir, tools, system_prompt
@@ -418,16 +431,23 @@ class Runner:
         max_nudges = max(int(st.get("auto_continue", 3)), 0)
         nudges = 0  # continuações automáticas seguidas sem nenhuma ferramenta chamada
         used_reasons = set()
+        focus = st.get("focus_guard", True)
+        self.progress = F.Progress(max_steps)
+        verify_asked = False
         for step in range(1, max_steps + 1):
             if self.stop_event.is_set():
                 break
+            if focus and step > 1:
+                note = self.progress.reminder(step, F.goal_text(s.messages, 800), s.todos)
+                if note:
+                    self._add({"role": "user", "content": note[1], "_auto": F.LABELS[note[0]], "_ts": time.time()})
             # menos ferramentas = menos erro em modelo pequeno: as de processo só aparecem quando há processo
-            background = not st.get("lean_tools", True) or bool(self.processes and self.processes.keys())
-            tools = T.available_tools(vision, st.get("internet", True), st["mode"], background)
+            background = not st.get("lean_tools", True) or bool(self.processes and self.processes.keys(s.id))
+            mode = self.settings_obj["mode"]  # ao vivo: trocar o modo no meio da tarefa já muda as ferramentas
+            tools = T.available_tools(vision, st.get("internet", True), mode, background)
             tool_map = {t.name: t for t in tools}
             # refeito a cada passo: pega mudanças no AGENTS.md (memória do projeto)
-            system_prompt = build_system_prompt(str(workdir), tools, self.settings_obj["mode"],
-                                                st.get("extra_prompt", ""), listing)
+            system_prompt = build_system_prompt(str(workdir), tools, mode, st.get("extra_prompt", ""), listing)
             force, self._compact_requested = self._compact_requested, False
             self._maybe_compact(client, model, caps, system_prompt, vision, force=force)
             if self.stop_event.is_set():
@@ -464,6 +484,13 @@ class Runner:
                     used_reasons.add(reason)
                     self._add(nudge_message(reason, s.todos))
                     continue
+                if (reason is None and focus and st.get("verify_before_done", True) and not verify_asked
+                        and "bash" in tool_map and self.progress.needs_verification()
+                        and not self.stop_event.is_set()):
+                    verify_asked = True  # uma vez por pedido: se ele não quiser/conseguir, não insistir
+                    self._add({"role": "user", "content": self.progress.verify_message(),
+                               "_auto": F.LABELS["verify"], "_ts": time.time()})
+                    continue
                 if reason and max_nudges:
                     s.emit("error", text=f"o modelo parou: {NUDGES[reason][0]}. Mande \"continue\" para ele seguir.")
                 break
@@ -473,12 +500,37 @@ class Runner:
                 if self.stop_event.is_set():
                     self._add(self._tool_msg(call, "cancelado: o usuário interrompeu o agente.", error=True))
                     continue
-                self._add(self._execute(call, tool_map, workdir, vision, set_todos))
+                result = self._execute(call, tool_map, workdir, vision, set_todos)
+                self._add(result)
+                tool = tool_map.get(call["function"]["name"])
+                self.progress.record(call["function"]["name"], tool.kind if tool else "", call["function"].get("arguments"),
+                                     bool(result.get("_error")), s.todos)
+            self.progress.end_step()
         else:
+            self._final_answer(client, model, caps, vision, workdir, max_steps)
             s.emit("error", text=f"limite de {max_steps} passos atingido; mande uma mensagem para continuar.")
 
         if self.stop_event.is_set():
             s.emit("error", text="interrompido.")
+
+    def _final_answer(self, client, model, caps, vision, workdir, max_steps):
+        """Passos esgotados: uma última resposta, sem ferramentas, dizendo o que foi feito e o que falta.
+        Sem isso a conversa termina no meio de uma chamada de ferramenta e o usuário fica sem resumo."""
+        s, st = self.session, self.settings
+        if self.stop_event.is_set():
+            return
+        self._add({"role": "user", "content": F.final_message(max_steps, F.goal_text(s.messages, 800), s.todos),
+                   "_auto": "limite de passos: pedindo um resumo final", "_ts": time.time()})
+        system_prompt = build_system_prompt(str(workdir), [], self.settings_obj["mode"], st.get("extra_prompt", ""))
+        payload = {"model": model, "messages": build_messages(s, system_prompt, st, vision),
+                   "options": {"num_ctx": int(st["num_ctx"])}, "keep_alive": st.get("keep_alive", "30m")}
+        if caps is not None and "thinking" in caps:
+            payload["think"] = False
+        s.emit("status", running=True, text="limite de passos: escrevendo o resumo final…")
+        assistant = self._stream(client, payload, {})
+        if assistant:
+            assistant.pop("tool_calls", None)
+            self._add(assistant)
 
     def _stream(self, client, payload, tool_map, think_limit=0):
         """Uma resposta do modelo. think_limit (caracteres) corta o raciocínio que não termina: nesse caso
@@ -608,7 +660,7 @@ class Runner:
         s.emit("status", running=True, text=f"executando {name}…")
         ctx = T.ToolContext(workdir=workdir, session_dir=s.dir, settings=self.settings, vision=vision,
                             stop_event=self.stop_event, processes=self.processes, todos_cb=set_todos,
-                            emit_output=lambda txt: s.emit("tool_output", call_id=call["id"], text=txt))
+                            emit_output=lambda txt: s.emit("tool_output", call_id=call["id"], text=txt), owner=s.id)
         try:
             res = tool.run(ctx, args)
         except T.ToolError as e:

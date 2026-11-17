@@ -142,10 +142,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _check_origin(self):
         # Proteção contra sites de terceiros chamando a API local (CSRF / DNS rebinding).
-        host = (self.headers.get("Host") or "").split(":")[0]
-        allowed = {"localhost", "127.0.0.1", "[::1]", self.server.server_address[0]}
         if os.environ.get("HARNESS_ALLOW_REMOTE"):
             return
+        host = _hostname(self.headers.get("Host") or "")
+        allowed = {"localhost", "127.0.0.1", "::1", self.server.server_address[0]}
         if host not in allowed:
             raise HttpError(403, "host não permitido")
         origin = self.headers.get("Origin")
@@ -189,6 +189,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_PATCH(self):
         self.dispatch("PATCH")
+
+
+def _hostname(host_header):
+    """Nome do host de um cabeçalho Host, sem a porta. Entende IPv6 entre colchetes ("[::1]:8765" -> "::1")."""
+    try:
+        return (urlparse("//" + host_header.strip()).hostname or "").lower()
+    except ValueError:
+        return ""
 
 
 def _session(h, sid):

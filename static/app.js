@@ -282,7 +282,7 @@ function renderMessage(m, index) {
     const el = document.createElement("div");
     el.className = "auto-continue";
     el.title = m.content;
-    el.textContent = `↻ Continuando automaticamente: ${m._auto}`;
+    el.textContent = `↻ Harness: ${m._auto}`;
     box.appendChild(el);
     return;
   }
