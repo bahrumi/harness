@@ -166,6 +166,25 @@ class LoopFocusTests(unittest.TestCase):
 
 
 class BugFixTests(unittest.TestCase):
+    def test_unread_body_does_not_break_next_request(self):
+        """Rotas que ignoram o corpo (Instalar, Parar) deixavam o corpo na conexão e o pedido seguinte dava 501."""
+        import http.client
+        import threading
+        from harness.server import make_server
+        with tempfile.TemporaryDirectory() as d:
+            server, _ = make_server("127.0.0.1", 0, App(Path(d) / "data", legacy_dir=None))
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                c = http.client.HTTPConnection("127.0.0.1", server.server_address[1])
+                for path in ("/api/local/stop", "/api/local/cancel", "/api/local/stop"):
+                    c.request("POST", path, body="{}", headers={"Content-Type": "application/json"})
+                    r = c.getresponse()
+                    r.read()
+                    self.assertEqual(r.status, 200, path)
+            finally:
+                server.shutdown()
+                server.server_close()
+
     def test_readonly_allows_internet(self):
         tool = T.TOOLS_BY_NAME["web_fetch"]
         self.assertIsNone(T.needs_approval(tool, {"url": "https://x"}, "readonly", "/tmp", set()))

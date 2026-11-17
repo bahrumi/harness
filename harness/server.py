@@ -142,14 +142,25 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def body(self):
-        n = int(self.headers.get("Content-Length") or 0)
+    def _read_body(self):
+        """Lê o corpo inteiro do pedido. Precisa acontecer em todo pedido, mesmo nas rotas que não usam o corpo:
+        com a conexão mantida aberta (HTTP/1.1), um corpo que sobra vira o começo do pedido seguinte, que então
+        falha (o navegador recebia 501 ao clicar em Instalar e depois em Baixar)."""
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise HttpError(400, "Content-Length inválido")
         if n > 100_000_000:
+            self.close_connection = True
             raise HttpError(413, "corpo grande demais")
-        if not n:
+        self._raw = self.rfile.read(n) if n > 0 else b""
+
+    def body(self):
+        raw = getattr(self, "_raw", b"")
+        if not raw:
             return {}
         try:
-            return json.loads(self.rfile.read(n))
+            return json.loads(raw)
         except ValueError:
             raise HttpError(400, "JSON inválido")
 
@@ -167,7 +178,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def dispatch(self, method):
         url = urlparse(self.path)
+        self._raw = b""
         try:
+            self._read_body()
             self._check_origin()
             for m, rx, fn in ROUTES:
                 if m == method:

@@ -2,3 +2,5 @@
 # mss + Pillow: tirar print da tela e reduzir imagens antes de mandar ao modelo.
 mss>=9.0
 Pillow>=10.0
+# certifi: certificados HTTPS para baixar o llama.cpp e os modelos (o Python do python.org no Mac vem sem)
+certifi

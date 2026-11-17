@@ -115,6 +115,34 @@ def pick_release(releases, hw):
 
 # ---------------------------------------------------------------- downloads
 
+_SSL = None
+
+
+def _ssl_context():
+    """Certificados para HTTPS. O Python do python.org no macOS não usa os do sistema: sem o certifi todo
+    download falha com CERTIFICATE_VERIFY_FAILED."""
+    global _SSL
+    if _SSL is None:
+        import ssl
+        try:
+            import certifi
+            _SSL = ssl.create_default_context(cafile=certifi.where())
+        except ImportError:
+            _SSL = ssl.create_default_context()
+    return _SSL
+
+
+def _urlopen(req, timeout):
+    try:
+        return urllib.request.urlopen(req, timeout=timeout, context=_ssl_context())
+    except urllib.error.URLError as e:
+        if "CERTIFICATE_VERIFY_FAILED" in str(e):
+            raise LocalError("o Python não encontrou os certificados de HTTPS. No Mac, rode o \"Install "
+                             "Certificates.command\" da pasta do Python em Aplicativos, ou apague a pasta .venv e "
+                             "rode ./run.sh de novo (ele instala o certifi).") from None
+        raise
+
+
 def _request(url, headers=None):
     h = {"User-Agent": "harness"}
     if "huggingface" in url and os.environ.get("HF_TOKEN"):
@@ -125,10 +153,12 @@ def _request(url, headers=None):
 
 def get_json(url, timeout=30):
     try:
-        with urllib.request.urlopen(_request(url), timeout=timeout) as r:
+        with _urlopen(_request(url), timeout) as r:
             return json.load(r)
     except urllib.error.HTTPError as e:
         raise LocalError(f"{url} respondeu {e.code}") from None
+    except LocalError:
+        raise
     except (urllib.error.URLError, OSError, ValueError) as e:
         raise LocalError(f"falha ao acessar {url}: {e}") from None
 
@@ -141,12 +171,14 @@ def fetch(url, dest, on_bytes=None, cancel=None):
     have = part.stat().st_size if part.exists() else 0
     headers = {"Range": f"bytes={have}-"} if have else {}
     try:
-        resp = urllib.request.urlopen(_request(url, headers), timeout=60)
+        resp = _urlopen(_request(url, headers), 60)
     except urllib.error.HTTPError as e:
         if e.code == 416 and have:  # já estava completo
             part.replace(dest)
             return
         raise LocalError(f"download falhou ({e.code}): {url}") from None
+    except LocalError:
+        raise
     except (urllib.error.URLError, OSError) as e:
         raise LocalError(f"download falhou: {e}") from None
     with resp:
@@ -238,11 +270,18 @@ class LocalManager:
 
     def _install(self, job):
         hw = self.hardware()
-        tag, assets, options = pick_release(get_json(RELEASES_URL), hw)
+        releases = get_json(RELEASES_URL)
+        tag, assets, options = pick_release(releases, hw)
         if not options:
+            rels = releases if isinstance(releases, list) else [releases]
+            seen = sorted({a.get("name", "") for r in rels[:3] if isinstance(r, dict) for a in r.get("assets") or []
+                           if {"macos": "macos", "linux": "ubuntu", "windows": "-win-"}.get(hw.get("os"), "?")
+                           in a.get("name", "")})[:6]
+            tags = [r.get("tag_name") for r in rels[:5] if isinstance(r, dict)]
             raise LocalError(f"não achei uma versão pronta do llama.cpp para {hw.get('os')}/{hw.get('arch')} nas "
-                             "últimas versões publicadas. Tente de novo em alguns minutos, ou instale o llama.cpp "
-                             "à mão e aponte o caminho do llama-server nas Configurações.")
+                             f"últimas versões publicadas (versões: {tags or 'nenhuma'}; arquivos parecidos: "
+                             f"{seen or 'nenhum'}). Tente de novo em alguns minutos, ou instale o llama.cpp à mão e "
+                             "aponte o caminho do llama-server nas Configurações.")
         errors = []
         for names in options:
             try:
