@@ -101,8 +101,8 @@ def pick_release(releases, hw):
     if isinstance(releases, dict):
         releases = [releases]
     for rel in releases or []:
-        if rel.get("draft") or rel.get("prerelease"):
-            continue
+        if rel.get("draft"):
+            continue  # as versões automáticas do llama.cpp vêm marcadas como "prerelease": essas valem
         assets = {a["name"]: a for a in rel.get("assets") or [] if a.get("state", "uploaded") == "uploaded"}
         options = [choose_assets(list(assets), hw)]
         if hw.get("vendor") and hw.get("os") != "macos":
